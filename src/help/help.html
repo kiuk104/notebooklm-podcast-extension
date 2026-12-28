@@ -109,7 +109,7 @@
 
 <h3>3-1. 단일 카드 받기 (개별)</h3>
 <ol>
-  <li>NotebookLM 에서 음성개요가 있는 노트북 페이지 열기 (<code>https://notebooklm.google.com/notebook/&lt;id&gt;</code>).</li>
+  <li>NotebookLM 에서 음성개요가 있는 노트북 페이지 열기 (<code>https://notebook.google.com/notebook/&lt;id&gt;</code> — 구 <code>notebooklm.google.com</code> 은 이 주소로 redirect).</li>
   <li><strong>그 페이지에서 F5 한 번</strong> — content script 가 inject 되도록 (배포 직후나 익스텐션 새로고침 직후 필요).</li>
   <li>툴바의 익스텐션 아이콘 클릭 → <strong>[현재 노트북 스캔]</strong>.</li>
   <li>노트북 제목 / 생성일 + 음성개요 목록 확인.</li>
@@ -133,15 +133,15 @@
 <p><strong>스캔 단계</strong> (메인 윈도우의 background tab 사용):</p>
 <ol>
   <li>NotebookLM 홈 (<code>/</code>) 을 열어 모든 노트북 URL 수집.</li>
-  <li>각 노트북 페이지를 순차로 열어 음성개요 카드 수집 (5~10초/노트북).</li>
-  <li>탭 닫기 + 다음 노트북 진행. 200개 노트북이면 약 10~15분.</li>
+  <li>노트북 페이지를 최대 2개씩 동시에 열어 음성개요 카드 수집 (탭 오류가 나면 자동으로 1개씩 순차 처리). 24시간 안에 스캔했고 변경이 없는 노트북은 탭을 열지 않고 직전 결과를 재사용.</li>
+  <li>탭 닫기 + 다음 노트북 진행. 노트북이 많으면 첫 전체 스캔은 몇 분 이상 걸릴 수 있고, 그다음부터는 변경된 노트북만 열어 훨씬 빨라집니다.</li>
   <li>완료 후 노트북별로 그룹핑된 카드 목록이 popup 에 뜸 — 결과는 30분간 자동 보존되어, popup 을 닫았다 다시 열어도 같은 결과를 보여줍니다 (재스캔 안 해도 됨).</li>
   <li>체크박스로 받을 카드 선택 (이미 받은 카드는 default 미체크) → <strong>[선택 받기]</strong>.</li>
 </ol>
 
 <p><strong>다운로드 단계</strong> (별도 popup window 사용):</p>
 <ol>
-  <li>익스텐션이 <code>chrome.windows.create({type:"popup", focused:false})</code> 로 작은 popup window 를 띄움. v0.4.42 부터는 화면 왼쪽 경계 (<code>left:-399, top:0</code>) 에 걸쳐 생성 — 대부분 화면 밖이지만 Chrome 의 "창 면적 50% 이상 화면 내" 규칙을 통과하면서 <code>visibilityState='visible'</code> 을 유지. <code>focused:false</code> 로 메인 윈도우 포커스는 그대로. NotebookLM 의 download 트리거가 <code>visibilityState='visible'</code> + 사용자 input gesture 둘 다 요구하기 때문 — background tab 의 <code>active:false</code> 상태로는 download 가 발사되지 않습니다.</li>
+  <li>익스텐션이 <code>chrome.windows.create({type:"popup", focused:false})</code> 로 작은 popup window 를 띄움. 화면 왼쪽 경계 (<code>left:-620, top:0</code>, 1280×600) 에 걸쳐 생성 — 대부분 화면 밖이지만 Chrome 의 "창 면적 50% 이상 화면 내" 규칙을 통과하면서 <code>visibilityState='visible'</code> 을 유지. 폭이 1280 인 이유는 NotebookLM 의 반응형 레이아웃이 좁은 창에서 음성개요(Studio) 패널을 접어 카드를 아예 렌더하지 않기 때문 (v0.4.54). v0.4.55 부터는 <strong>노트북마다 이 창을 새로 띄웁니다</strong> — 탭을 재사용하면 메인 창 뒤로 가려져 <code>visibilityState='hidden'</code> 이 되고, 그러면 NotebookLM 이 다운로드를 거부합니다. <code>focused:false</code> 로 메인 윈도우 포커스는 그대로. NotebookLM 의 download 트리거가 <code>visibilityState='visible'</code> + 사용자 input gesture 둘 다 요구하기 때문 — background tab 의 <code>active:false</code> 상태로는 download 가 발사되지 않습니다.</li>
   <li>그 popup 안에서 노트북 탭을 차례로 열어 ⋮ → "다운로드" 메뉴를 <code>chrome.debugger</code> 의 <code>Input.dispatchMouseEvent</code> 로 클릭 — 브라우저 C++ 레벨에서 <em>진짜 사용자 클릭</em> 을 합성해 NotebookLM 이 <code>isTrusted=true</code> 로 인식.</li>
   <li>각 카드: NotebookLM 이 audio 스트리밍 시작 → SW 가 같은 URL 을 재fetch → <code>m4a/mp4</code> 면 offscreen document 가 mp3 (64k mono) 로 transcode → GitHub 에 push.</li>
   <li>모든 카드 완료 후 popup window 자동 닫힘.</li>
@@ -186,7 +186,7 @@
 <p>패널은 작업이 없을 때 (idle) 자동으로 숨겨지므로 평소엔 옵션 폼만 보입니다.</p>
 
 <h3>3-6. 직전 스캔 결과 패널 + [신규 받기]</h3>
-<p>모든 노트북 sweep 이 완료되면 그 결과가 <code>chrome.storage.session</code> 에 30분간 보존됩니다. 관리 페이지 폼 아래에 <strong>"직전 스캔 결과"</strong> 패널이 자동으로 등장:</p>
+<p>모든 노트북 sweep 이 완료되면 그 결과가 브라우저 로컬 저장소에 보존됩니다 (브라우저를 재시작해도 유지). 관리 페이지 폼 아래에 <strong>"직전 스캔 결과"</strong> 패널이 자동으로 등장:</p>
 <ul>
   <li>요약: <code>노트북 N개 · 카드 N개 · 신규 N개</code> + 스캔 후 경과 시간.</li>
   <li><strong>[신규 N개 받기]</strong> 버튼 — popup 안 열고 관리 페이지에서 바로 bulk 다운로드 시작. 진행 상황은 위쪽 모니터에 자동 노출.</li>
@@ -264,7 +264,7 @@
 <p>각 행의 <strong>[편집 ↗]</strong> 버튼은 <em>새 탭</em> 으로 해당 NotebookLM 노트북을 엽니다. 음성개요 제목이나 내용 편집은 NotebookLM 이 source of truth — 거기서 수정한 뒤 이쪽에서 옛 카드를 [삭제] 하면 다음 sweep 에서 새 제목으로 다시 push 됩니다.</p>
 
 <div class="warn">
-  <strong>[편집 ↗] 이 비활성 (회색)</strong> 이면 직전 스캔 결과가 없어서 노트북 URL 을 매칭 못 한 상태입니다. popup 의 [모든 노트북 스캔] 한 번 돌리면 노트북 URL 매핑이 30분간 유지되어 활성화됩니다.
+  <strong>[편집 ↗] 이 비활성 (회색)</strong> 이면 그 노트북을 스캔한 기록이 없어 URL 을 매칭 못 한 상태입니다. popup 의 [모든 노트북 스캔] 을 한 번 돌리면 노트북 URL 이 이 기기에 저장되어 활성화되고, 이후에도 계속 유지됩니다.
 </div>
 
 <h3>6-4. 삭제 (단일 / 일괄)</h3>
@@ -295,7 +295,7 @@
 </div>
 
 <div class="tip">
-  <strong>다기기 동기화:</strong> 스킵 목록 (<code>skippedShortIds</code>) 은 <code>chrome.storage.sync</code> 에 저장돼 같은 Google 계정으로 로그인한 모든 기기 / 브라우저에 자동 동기화됩니다. 한 기기에서 스킵 등록 → 다른 기기의 다음 sweep 도 그 카드를 자동으로 건너뜀. (storage.sync 한도 100KB ≈ 약 400 건 보존, 초과 시 옛것부터 잘림.)
+  <strong>다기기 동기화:</strong> 스킵 목록의 전체 정보는 이 기기의 <code>chrome.storage.local</code> 에 보관되고, 카드 식별자 (<code>skippedShortIds</code>) 만 <code>chrome.storage.sync</code> 를 통해 같은 Google 계정으로 로그인한 모든 기기 / 브라우저에 자동 동기화됩니다. 한 기기에서 스킵 등록 → 다른 기기의 다음 sweep 도 그 카드를 자동으로 건너뜀. (동기화 한도는 항목당 8KB ≈ 약 600 건. 넘으면 옛것부터 동기화에서만 빠지고, 스킵한 기기에는 전부 남습니다.)
 </div>
 
 <h3>6-6. 피드 순서 편집</h3>
@@ -424,7 +424,7 @@
 
 <h3>"Chrome 탭 API 잠김" 또는 "Tabs cannot be edited right now"</h3>
 <p>모든 노트북 sweep 중 다수의 노트북이 같은 메시지로 줄줄이 실패하는 케이스. 실제 사용자 드래그뿐 아니라 빠른 연속 탭 create/close, 다른 탭 관리 익스텐션과의 충돌, Chrome 내부 rate limit 에서 발생.</p>
-<p>익스텐션이 자동으로 5회까지 backoff (500ms → 8s) retry 합니다. 5회 연속 실패하면 sweep 자체를 abort 하고 안내 메시지를 표시 — 그 시점까지 성공한 결과는 보존되어 [신규 받기] 로 활용 가능.</p>
+<p>익스텐션이 자동으로 5회까지 backoff (500ms → 8s) retry 합니다. 5회 연속 실패하면 sweep 자체를 abort 하고 안내 메시지를 표시 — 중단된 스캔의 부분 결과는 저장하지 않으므로 (노트북 누락 방지) 다시 스캔해야 합니다.</p>
 <p>대응: (a) 탭바를 클릭/드래그하지 않은 상태에서 재시도 (b) 다른 탭 관리 익스텐션 (OneTab, tab grouping 류) 을 잠시 비활성화 (c) 잠시 기다렸다가 다시 시도. 자세한 분석은 <a href="../../IMPLEMENTATION_NOTES.md" target="_blank">IMPLEMENTATION_NOTES.md §5</a>.</p>
 
 <h3>다운로드는 됐는데 GitHub 에 안 올라감</h3>
@@ -459,7 +459,7 @@
   <tr><td><code>alarms</code></td><td>장시간 bulk 작업 (5분~2시간+) 중 service worker 가 idle 종료되지 않도록 30초 주기 wake — 알람 자체가 "활성" 신호. 작업 종료 즉시 자동 해제.</td></tr>
   <tr><td><code>debugger</code></td><td>bulk 다운로드 시 NotebookLM 의 ⋮ → "다운로드" 메뉴 클릭을 <code>Input.dispatchMouseEvent</code> 로 합성. NotebookLM 이 isTrusted=true / user activation 검사로 programmatic .click() 을 거부하기 때문에 필수. attach 시 popup window 의 노트북 탭 상단에 노란 "디버깅 중" 배너가 뜸 (Chrome 표준) — bulk 종료 시 자동 detach. 단건 popup 다운로드는 사용자 활성화 chain 이 살아있어 debugger 불필요.</td></tr>
   <tr><td><code>offscreen</code></td><td>m4a/mp4 → mp3 client-side transcode. SW 환경엔 <code>AudioContext</code> 가 없어 offscreen document 가 디코드 + lamejs 인코드. bulk 작업 동안만 활성, 종료 시 close.</td></tr>
-  <tr><td><code>host_permissions: notebooklm.google.com</code></td><td>NotebookLM 페이지 DOM 에서 카드 정보 읽기.</td></tr>
+  <tr><td><code>host_permissions: notebook.google.com</code>, <code>notebooklm.google.com</code></td><td>NotebookLM 페이지 DOM 에서 카드 정보 읽기. 2026-08 도메인 이전(<code>notebooklm</code> → <code>notebook</code>) 이후 두 호스트 모두 선언.</td></tr>
   <tr><td><code>host_permissions: *.googleusercontent.com, *.usercontent.google.com, accounts.google.com, lh3.google.com</code></td><td>audio CDN / 인증 redirect 체인 통과 (자세한 이유: IMPLEMENTATION_NOTES §2).</td></tr>
   <tr><td><code>host_permissions: api.github.com</code></td><td>본인 repo 에 audio / RSS push.</td></tr>
 </table>
@@ -471,6 +471,34 @@
 <h2 id="changelog">12. 버전별 업데이트 (요약)</h2>
 
 <p style="font-size: 12px; color: #666;">테마별 큰 흐름. 버전 하나하나의 상세 변경은 <a href="changelog.html"><strong>전체 변경 이력 ↗</strong></a> 페이지 참고. 전체 commit 히스토리는 <a href="https://github.com/kiuk104/notebooklm-podcast-extension/commits/main" target="_blank">GitHub commits</a>.</p>
+
+<h3>도메인 이전 대응 + 스캔 속도 <span style="font-weight:normal; color:#666;">(v0.4.56 ~ v0.4.58, 2026-08-18 ~ 09-18)</span></h3>
+<ul>
+  <li>스캔은 되는데 다운로드가 전부 <strong>"⋮ 버튼을 못 찾음"</strong> 으로 실패하던 문제 수정 — NotebookLM 이 바꾼 ⋮ 버튼 구조에 대응 (v0.4.58).</li>
+  <li>NotebookLM 이 <code>notebook.google.com</code> 으로 이전(“Gemini Notebook” 리브랜딩)한 뒤 <strong>모든 기능이 멈추던 문제</strong> 수정 — 새 도메인을 권한·콘텐츠 스크립트에 추가, 주소 검사는 두 도메인 모두 허용.</li>
+  <li>"모든 노트북 스캔" 병렬화 — 캐시가 없는 노트북을 2개씩 동시에 스캔 (탭 오류 발생 시 순차 모드로 자동 강등).</li>
+  <li>음성개요 없는 노트북은 12초를 다 기다리지 않고 조기 통과 (노트북당 최대 ~7초 절약).</li>
+  <li>노트북별 변경 감지 캐시 4시간 → 24시간 + 브라우저 재시작 후에도 유지 → 변동 없는 노트북은 탭을 아예 안 엶.</li>
+</ul>
+
+<h3>일괄 다운로드 신뢰성 재정비 <span style="font-weight:normal; color:#666;">(v0.4.54 ~ v0.4.55, 2026-06-20 ~ 07-12)</span></h3>
+<ul>
+  <li>다운로드 전용 창 폭 확대 (1280) — 좁은 창에서 NotebookLM 이 음성개요 패널을 접어 <strong>모든 카드가 "카드 못 찾음"</strong> 으로 실패하던 문제 해소.</li>
+  <li>첫 카드만 성공하고 나머지가 전부 타임아웃되던 문제 수정 (가려진 창의 화면 갱신 정지에 의존하던 대기 제거).</li>
+  <li>노트북마다 다운로드 창을 새로 생성 — 재사용 탭이 가려져 다운로드가 거부되던 문제 해소 (v0.4.45 의 단일 탭 재사용은 폐기). 포커스는 여전히 안 뺏김.</li>
+  <li>GitHub 에는 올라갔는데 "성공 0 / 실패 N" 으로 잡히던 모순 수정 — 전송 시작 대기 시간 분리 + 늦은 성공 자동 정정.</li>
+  <li>새로 만든 음성개요가 실패 후 자동 스킵돼 사라지던 문제 수정 (카드 대기 14초 + 자동 스킵에 날짜 동반).</li>
+  <li>팝업 스킵 카드에 [스킵 해제] 버튼 / 같은 날 에피소드 순서 고정 (pubDate 초 단위 합성) / "모든 노트북 스캔" 0개 조기 완료 가드.</li>
+  <li>"푸시 성공 후 로컬 파일 삭제" 예약을 영속화 — 익스텐션이 잠들어도 다운로드 완료 시점에 반드시 삭제.</li>
+</ul>
+
+<h3>스캔 · 스킵 정확도 <span style="font-weight:normal; color:#666;">(v0.4.48 ~ v0.4.51, 2026-06-15 ~ 06-17)</span></h3>
+<ul>
+  <li>Google "추천 노트북" 을 스캔 대상에서 제외 — 내 "최근 노트북" 만 처리.</li>
+  <li>에피소드는 올라갔는데 RSS 피드에 안 들어가던 케이스 자동 복구 (재시도 + 작업 종료·기동 시 피드 점검).</li>
+  <li>스킵 목록을 용량 제한 없는 로컬 저장소로 이전 — 약 40건에서 잘려 스킵이 재출현하던 churn 해소.</li>
+  <li>팝업 스캔 목록도 스킵 카드를 "⊘ 스킵됨" 으로 표시하고 "신규" 집계에서 제외 / 목록 생성일 최신순 정렬.</li>
+</ul>
 
 <h3>스킵 안정화 + 편의 기능 <span style="font-weight:normal; color:#666;">(v0.4.45 ~ v0.4.47, 2026-05-21 ~ 06-04)</span></h3>
 <ul>

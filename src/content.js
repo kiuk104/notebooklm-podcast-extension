@@ -10,7 +10,10 @@
     cards: ".artifact-item-button",
     cardTitle: ".artifact-title",
     play: 'button[aria-label="재생"], button[aria-label="Play"]',
-    moreButton: "button.artifact-more-button",
+    // ⋮ 버튼. 2026-09 NotebookLM 이 `.artifact-more-button` 클래스를 제거해 단건/bulk
+    // 모두 "⋮ 버튼을 못 찾음" 으로 전멸 (§35). 옛 클래스 → mat-menu-trigger(aria-haspopup=menu)
+    // → aria-label(더보기/More/Mehr) 순 폴백. 재생 버튼은 menu trigger 가 아니라 안 섞임.
+    moreButton: 'button.artifact-more-button, button.mat-mdc-menu-trigger[aria-haspopup="menu"], button[aria-label="더보기"], button[aria-label="More"], button[aria-label="Mehr"]',
     coverTitle: ".cover-title",
     coverDate: ".cover-subtitle-date",
     menuItem: '[role="menuitem"], button[mat-menu-item]',
@@ -100,7 +103,7 @@
     return set;
   }
 
-  // 노트북 list 페이지 (https://notebooklm.google.com/) 의 노트북 카드들에서
+  // 노트북 list 페이지 (https://notebook.google.com/, 구 notebooklm.google.com) 의 노트북 카드들에서
   // 노트북 URL 만 뽑아내기. NotebookLM 의 list 페이지 DOM 클래스가 자주 바뀌므로
   // `a[href*="/notebook/"]` 의 href 패턴 매칭으로 robust 하게 처리.
   // 추천(Google 제공) 노트북은 제외 — 내 노트북만 동기화 대상.
@@ -450,8 +453,14 @@
           const more = targetEl.querySelector(SEL.moreButton);
           if (!more) throw new Error("⋮ 버튼을 못 찾음");
           more.scrollIntoView({ block: "center" });
-          // 스크롤이 layout 적용되도록 잠깐 양보 — 다음 frame 후 rect 측정.
-          await new Promise((r) => requestAnimationFrame(() => r()));
+          // 스크롤이 layout 적용되도록 잠깐 양보한 뒤 rect 측정.
+          // ⚠ requestAnimationFrame 금지 — bulk 팝업은 focused:false 로 떠 메인 창 뒤에
+          //   가려지면 visibilityState='hidden' 이 되고, hidden 탭은 rAF 콜백이 영구
+          //   pause 된다. 그러면 이 await 가 영영 안 풀려 download:prepare 가 응답을 못 해
+          //   background 의 sendMessageWithTimeout(40s)이 타임아웃 → 첫 카드(창 생성 직후
+          //   1회 paint)만 성공하고 나머지 전부 실패 (§30). setTimeout 은 hidden 탭에서도
+          //   (클램프될 뿐) 발화하므로 layout flush 에 충분.
+          await new Promise((r) => setTimeout(r, 50));
           const rect = more.getBoundingClientRect();
 
           // download:expect 를 여기서 등록 — 클릭이 background 에서 일어나도 큐는 같음.

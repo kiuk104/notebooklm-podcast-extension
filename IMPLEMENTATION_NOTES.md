@@ -1561,6 +1561,385 @@ PUT 성공(✓) → 이미 워치독 cleanup 된 뒤라 bulk 집계엔 반영 �
 
 ---
 
+## 30. bulk 다운로드가 첫 카드만 성공하고 나머지 전부 `tabs.sendMessage timeout (40000ms)` (2026-06-24, v0.4.55)
+
+### 증상
+
+[신규 받기] bulk → **정확히 첫 1개만 성공(GitHub ✓ 동반)** 하고 그 뒤 모든 카드가
+`tabs.sendMessage timeout (40000ms)` 로 실패. 사용자 체감: "다운로드 창이 사라짐" (팝업이
+첫 카드 처리 후 메인 창 뒤로 가라앉음). SW 콘솔:
+
+```
+[bulkTab] created window=… tab=… state=normal focused=false   ← 창 생성, focused:false 가 honor 됨
+[push] …우크라이나… pushed 6.2MB / done (+23s)                  ← 카드 1 성공
+[bulkTab] reusing tab=…, navigating to …/notebook/0dc11be3…   ← 카드 2 (재사용 탭 navigate)
+[bulkTab] reusing tab=…, navigating to …/notebook/cb7f5bec…   ← 이하 전부 40s prepare 타임아웃
+… (이후 노트북마다 reusing 만 찍히고 push 없음)
+```
+
+### 원인 — hidden 탭에서 `requestAnimationFrame` 이 영구 pause
+
+`tabs.sendMessage timeout (40000ms)` 의 출처는 `download:prepare` 단 하나
+([src/background.js](src/background.js) `sendMessageWithTimeout(…, 40000)`). 이 메시지의
+콘텐츠 핸들러([src/content.js](src/content.js) `download:prepare`)는 try/catch 양쪽에서
+반드시 `sendResponse` 를 부르므로, 40s 풀 hang 은 **핸들러 내부의 어떤 `await` 가 영영 안
+풀린다**는 뜻. 그 지점이 딱 하나였다:
+
+```js
+more.scrollIntoView({ block: "center" });
+await new Promise((r) => requestAnimationFrame(() => r()));  // ← 여기서 영구 정지
+const rect = more.getBoundingClientRect();
+```
+
+**브라우저는 hidden 탭(`document.visibilityState==='hidden'`)에서 `requestAnimationFrame`
+콜백을 발화하지 않는다 (페인트 일시정지).** bulk 팝업은 `focused:false` 로 떠서 메인 창
+뒤에 완전히 가려지면 hidden 이 된다. 그러면 위 await 가 안 풀려 prepare 가 응답을 못 하고
+40s 타임아웃.
+
+**왜 첫 카드만 성공?** 노트북 1 은 `chrome.windows.create({url})` 로 생성 — 창 생성 직후
+탭이 **1회 paint** 되며 그 사이 rAF 가 한 번 발화 → 카드 1 prepare 통과. 창이 background
+로 가라앉은 뒤(노트북 2+, `chrome.tabs.update` navigate, raise 없음 — §21 설계상 의도)엔
+hidden 상태가 유지돼 rAF 가 영영 안 와 전부 실패.
+
+**왜 `findCard`/`waitForAudioCards` 는 멀쩡한가?** 그쪽 폴링(`waitFor`,
+`getCoverWaitingTitle`, `scrollToLoadAll`)은 전부 `setTimeout` 기반. **`setTimeout` 은
+hidden 탭에서도 (1s 로 클램프될 뿐) 발화한다.** content.js 통틀어 `requestAnimationFrame`
+은 이 한 줄이 유일했고, 그래서 정확히 이 지점만 깨졌다 (`getBoundingClientRect` 자체는
+hidden 탭에서도 layout 계산이 돌아 정상).
+
+### §21 / §29 와의 관계 — focused:false honor 거동이 또 바뀜
+
+§21(v0.4.45)은 "Windows 에서 `focused:false` 가 honor 안 돼 popup 이 foreground 로
+raise 된다" 를 전제로 단일 탭 재사용 전략을 세웠다. 그런데 v0.4.55 시점 로그는
+`created … focused=false` 가 **honor 됨** — 즉 창이 끝까지 background(hidden)에 머문다.
+§21 의 raise 회귀를 없앤 게 역설적으로 이 rAF-pause 버그를 노출시킨 셈. (§29 가 말한
+"off-screen popup throttle" 의 더 강한 버전 — throttle 이 아니라 hidden 시 rAF *완전
+정지*.) Chrome 의 focused:false honor 정책은 빌드마다 흔들리므로 **bulk 흐름은 창이
+hidden 일 수 있다는 전제로 짜야 한다 — hidden 에서 멈추는 API(rAF/페인트 의존) 금지.**
+
+### 수정
+
+`requestAnimationFrame` → `setTimeout(50)` 한 줄 교체. layout flush 목적이라 다음 task
+tick 이면 충분하고, setTimeout 은 hidden 탭에서도 발화하므로 background 팝업에서 안전.
+
+### bulk 콘텐츠 경로 수정 시 체크리스트
+
+1. `download:prepare` / `download:menucoords` / `findCard` 경로에 **`requestAnimationFrame`
+   이나 페인트(IntersectionObserver visibility 콜백 등) 에 의존하는 await 가 없는가?** —
+   bulk 팝업은 hidden 일 수 있어 그런 await 는 영구 hang → 40s prepare 타임아웃.
+2. 지연/양보가 필요하면 `setTimeout` 사용 (hidden 탭 발화 보장). `requestIdleCallback` 도
+   hidden 탭에서 지연이 크니 시간제한 로직엔 부적합.
+3. 핸들러의 **모든** 경로가 `sendResponse` 로 끝나는가 (try/catch/타임아웃) — 안 그러면
+   호출측 `sendMessageWithTimeout` 이 풀 타임아웃까지 hang.
+
+### 학습
+
+- **`tabs.sendMessage timeout` 풀 hang = 수신측 핸들러가 응답을 안 한 것**, 탭이 죽은 게
+  아니다 (죽었으면 즉시 reject). 타임아웃 값(40000)으로 어느 메시지인지 역추적 → 그
+  핸들러의 안 풀리는 `await` 를 찾는 게 정석.
+- **"첫 1개만 성공" 패턴은 1회성 부작용(첫 paint·첫 raise·첫 attach)에 의존하는 코드를
+  가리킨다.** 여기선 창 생성 시 1회 paint 가 rAF 를 딱 한 번 깨운 것.
+- **background/hidden 탭에서 동작해야 하는 코드는 rAF·페인트 의존을 피하고 setTimeout
+  기반으로.** 이 전제는 §29(throttle) 보다 강한 불변식이다.
+
+---
+
+## 31. focused:false honor 거동 변화 → 재사용 탭이 hidden 되어 노트북 2+ 전멸 (2026-06-24, v0.4.55)
+
+### 증상
+
+§30(rAF) 수정 후 **첫 노트북은 카드를 전부 받는데(GitHub ✓), `tabs.update` 로 navigate
+되는 노트북 2번째부터 전부 실패**. 실패 문구는 `debugger click 실패: '다운로드' 메뉴 항목을
+못 찾음` (사용자 체감: "다운로드 창이 사라짐"). SW 로그:
+
+```
+[bulkTab] created window=… focused=false      ← 창 생성 (focused:false honor 됨)
+[push] …보스턴다이내믹스… done                 ← 노트북 1, 카드 전부 성공
+[bulkTab] reusing tab=…, navigating to …       ← 노트북 2+ (같은 탭 재사용 navigate)
+[bulkTab] reusing tab=…, navigating to …       ← 이하 전부 "메뉴 항목 못 찾음"
+```
+
+### 원인 — Chrome 이 focused:false 를 honor 하기 시작하면서 §21 전제가 뒤집힘
+
+§21(v0.4.45)은 "Windows 에서 `chrome.windows.create({focused:false})` 가 honor 안 돼 popup
+이 foreground 로 raise 된다" 를 전제로, raise(화면 전환)를 없애려 **단일 탭을
+`chrome.tabs.update` 로 navigate 만 하는** 재사용 전략을 채택했다. 그런데 후속 Chrome
+빌드가 **focused:false 를 honor** 하면서(실측 로그 `created … focused=false`) 그 재사용 탭이
+메인 창(사용자가 보는 진행 모니터/options.html) 뒤로 가려져 **occluded → 페이지
+`visibilityState='hidden'`** 이 된다.
+
+§30 의 rAF hang 을 고치자 prepare 는 통과하게 됐지만, 그 다음 단계인 **⋮ 메뉴 오버레이가
+hidden 탭에선 제대로 안 열려** `download:menucoords` 가 "메뉴 항목 못 찾음" 으로 실패. 설령
+메뉴를 고쳐도 그 다음엔 §9/§10(다운로드 트리거는 visible 필요) 벽에 부딪힌다 — hidden 탭
+증상을 하나씩 패치하는 건 두더지 잡기. **근본 원인은 visibility 하나.**
+
+역설: 예전에 잘 되던 건 focused:false 가 *무시*돼 매번 창이 raise(=§21 이 없애려던 화면
+전환)되며 visible 을 유지했기 때문. Chrome 이 focused:false 를 지키면서 그 부작용(=실은
+필수 visibility)이 사라진 것. **노트북 1 만 성공한 건 갓 생성된 focused:false 창이 z-order
+앞(visible)에 떠 그 노트북 처리 동안만 visible 이었기 때문** (§30 의 "첫 1개만" 과 같은
+1회성 부작용 — 여기선 노트북 단위).
+
+### 수정 — 노트북마다 windows.create (focused:false), 단일 탭 재사용 폐기
+
+`ensureBulkTab` 이 노트북마다 직전 창을 `closeBulkWindow` 로 닫고
+`windows.create({focused:false})` 로 새 창을 띄운다. 갓 생성된 focused:false 창은 포커스를
+안 뺏으면서 z-order 앞(visible)에 떠 그 노트북 처리 동안 visibilityState='visible' 유지(노트북
+1 이 늘 그 상태로 성공). 한 노트북 안 여러 카드는 같은 탭 재사용(`closeManagedTab` 의
+bulkTab 분기)이라 창 재생성은 **노트북 경계에서만**. 사용자 선택(2026-06-24): 매 노트북 창이
+잠깐 나타나는 화면 전환은 감수하되 **포커스 강탈은 없는**(focused:false) 방식 — §21 의 raise
+회귀보다 약한 버전.
+
+- **한계**: 처리 중 사용자가 메인 창을 클릭하면 bulk 창이 뒤로 가려져 그 노트북의 남은
+  카드가 실패할 수 있다(retryable — `failedSelections` → [실패 재시도]). 더 강한 보장이
+  필요하면 노트북마다 `chrome.windows.update(bulkWindowId, {focused:true})` 로 명시적 raise
+  (포커스 전환 발생). 현재는 사용자 UX 선호상 focused:false 채택.
+- §29 의 reconcile/워치독은 그대로 — occlusion 실패는 워치독이 잡고, 늦은 push 성공은
+  reconcile 가 정정.
+
+### bulk 창 전략 수정 시 체크리스트
+
+1. bulk 창은 처리 중 **occluded 될 수 있다**(focused:false honor) — visible 을 요구하는
+   단계(다운로드 트리거 §9/§10, 메뉴 오버레이, rAF/페인트 §30)는 창이 앞에 있을 때만 동작.
+2. 창 visible 보장 방법은 빌드별 focused:false honor 거동에 의존하지 마라 — 노트북마다
+   fresh create(현재) 또는 명시적 focused:true. **focused:false 가 무시될 것이라 가정 금지**
+   (§21 가 그 가정으로 깨졌다).
+3. 노트북마다 새 탭 → debugger 도 노트북마다 attach (banner 노트북마다 깜빡 가능).
+4. 한 노트북 안 여러 카드는 같은 탭 재사용(closeManagedTab bulkTab 분기) 유지 — 창 재생성은
+   노트북 경계에서만. 카드마다 재생성하면 불필요한 화면 전환.
+
+### 학습
+
+- **하부 플랫폼의 "버그성 거동" 에 의존한 코드는 그 거동이 고쳐지면 깨진다.** §21 은
+  focused:false 미honor(raise)에 *반사적으로* 의존하고 있었다 — raise 가 사실 visibility 를
+  공급. Chrome 이 그걸 "고치자"(honor) 기능이 깨짐. 의존하는 전제는 명시적으로 기록하고,
+  뒤집힐 수 있다고 가정.
+- **증상을 한 칸씩 깊이 패치하다 보면 근본(여기선 visibility)이 보인다.** rAF(§30) → 메뉴
+  (§31) → 다운로드 트리거(§9/§10)가 전부 같은 visible 전제를 공유 — 하나씩 막지 말고 전제를
+  복원하는 게 정답.
+
+---
+
+## 32. push 성공 후 로컬 다운로드 자동 삭제가 안 됨 — in-memory 리스너가 SW 종료와 함께 증발 (2026-07-12, v0.4.55)
+
+### 증상
+
+"GitHub push 성공 시 로컬 다운로드 자동 삭제" (default ON) 를 켜뒀는데 다운로드 후
+m4a 파일이 Chrome Downloads 폴더에 그대로 남음. SW 콘솔에 에러도 없음.
+
+### 원인 — push 가 로컬 다운로드보다 먼저 끝나는 케이스 + MV3 SW 수명
+
+`deleteLocalDownloadIfEnabled` 는 push 성공 시점에 download 가 아직 `in_progress`
+면 **in-memory `chrome.downloads.onChanged` 리스너**를 동적으로 걸고 complete 를
+기다렸다. 문제는 이 "in_progress 케이스" 가 드물지 않다는 것:
+
+- **dedup hit**: `pushEpisode` 가 ghList 한 번으로 `skipped:true` 를 **즉시(<1s)**
+  resolve. 로컬 다운로드는 NotebookLM 서버 준비 지연(§29 에서 90s+ 실측) + 수십 MB
+  전송으로 몇 분 뒤에나 끝남 → 거의 항상 in_progress 대기 경로로 들어감.
+- bulk 마지막 카드 / 단건 [받기]: push 가 끝나면 keepalive 가 곧 멈추고 **SW 가 30s
+  idle 로 종료** → 동적으로 등록한 리스너 + setTimeout 이 통째로 증발 → 그 뒤
+  다운로드가 완료돼도 지울 주체가 없음 → 파일 영구 잔존.
+
+추가로 옛 `doRemove` 가 `removeFile` 실패를 `catch {}` 로 무음 삼킨 뒤 `erase` 를
+실행 — 삭제 실패 시 파일은 남는데 다운로드 목록에서 흔적만 사라져 진단 불가능했다.
+
+### 해결 (v0.4.55)
+
+pending 삭제 목록을 `chrome.storage.local` (`pendingLocalDeletes: {downloadId: queuedAtMs}`)
+에 영속화하고, **top-level** `chrome.downloads.onChanged` 리스너가 완료 시점에 삭제.
+top-level 등록 이벤트는 SW 가 죽어 있어도 SW 를 깨우므로 유실이 없다.
+
+- push 성공 시 complete 면 즉시 삭제, in_progress 면 pending 등록 (+등록 직후 재확인
+  race 방어).
+- `removeFile` **성공 후에만** `erase` — 실패 시 다운로드 목록 흔적 보존 + `console.warn`.
+  실패(파일 잠금 등)한 항목은 pending 에 남아 다음 SW 기동 sweep 이 재시도, 24h TTL 로 포기.
+- SW 기동 시 `sweepPendingLocalDeletes()` — onChanged 유실 안전망. 목록 비면 storage
+  get 1회로 끝나 비용 미미.
+- 대기 중 사용자가 옵션 OFF 로 바꾸면 삭제하지 않고 pending 만 정리 (보존 의사 존중).
+
+### 학습
+
+- **MV3 SW 에서 동적으로 등록한 이벤트 리스너 + setTimeout 은 "나중" 을 보장하지
+  못한다.** 미래 시점의 작업은 (a) storage 영속화 + (b) top-level 이벤트 리스너 조합
+  으로만 SW 재기동을 견딘다. §6/§7 keepalive 는 "작업 중" 용이지 "작업 후 대기" 용이
+  아님.
+- **실패를 `catch {}` 로 삼키면 그 경로는 영원히 진단 불가.** 최소한 `console.warn`.
+
+---
+
+## 33. NotebookLM 도메인 이전 (notebooklm.google.com → notebook.google.com) — 전 기능 정지 (2026-08-18, v0.4.56)
+
+### 증상
+
+익스텐션의 **모든 기능이 동시에** 죽음: 팝업이 노트북 페이지에서 카드 0개, "모든
+노트북 스캔" 이 노트북 0개 / "NotebookLM 페이지로 이동되지 않음" 으로 실패, 단건·bulk
+다운로드 전부 불가. SW 콘솔에 셀렉터 관련 에러는 없음.
+
+### 원인 — 도메인 리브랜딩
+
+Google 이 NotebookLM 을 **"Gemini Notebook"** 으로 리브랜딩하며 서비스 도메인이
+`https://notebooklm.google.com/` → **`https://notebook.google.com/`** 으로 이동
+(구 도메인은 새 도메인으로 302 redirect). 실측 (2026-08-18, Chrome 확장으로 DOM 점검):
+
+- 홈: `a[href*="/notebook/"]` 앵커 242개, 헤딩 `H2:내 노트북`, `project-button`/`mat-card`
+  구조 그대로. (홈 상단 탭이 "전체 / 내 노트북 / 추천 노트북 / 컬렉션" 으로 바뀌었고
+  "추천" 은 별도 탭이라 기본 뷰의 헤딩은 "내 노트북" 1개 — §22 featured 가드는
+  매칭 실패 → 전부 포함 = 무회귀.)
+- 노트북 페이지: `.artifact-item-button` 1, `[id^="artifact-labels-"]` 1, `.artifact-title` 1,
+  `.cover-title` ✓, `.cover-subtitle-date[title]` ✓, `button.artifact-more-button` 1,
+  play 버튼 1. **DOM 셀렉터는 전부 생존.** 페이지 title 은 `… - Gemini Notebook`.
+
+즉 DOM 은 멀쩡한데 도메인이 바뀌어 다음이 전부 무력화됐다:
+
+1. `manifest.json` `content_scripts.matches` — 새 도메인에 content.js 미주입 → 팝업 `scan`
+   무응답 / bulk `waitForContentReady` 실패.
+2. `manifest.json` `host_permissions` — 새 origin 에 `executeScript`/debugger 불가.
+3. `popup.js` `activeNotebookTab` 의 `startsWith("https://notebooklm.google.com/notebook/")`
+   → 항상 null → 카드 0개.
+4. `background.js` `openManagedTab` 의 최종 URL 검사 `startsWith("https://notebooklm.google.com")`
+   → redirect 뒤 새 도메인이라 "NotebookLM 페이지로 이동되지 않음" throw.
+5. `scanHomePageForNotebookUrls` 가 구 홈 URL 을 열음 (redirect 는 되지만 1·2 때문에 무의미).
+6. `chrome.downloads.onDeterminingFilename` 의 referrer 검사 `includes("notebooklm.google.com")`
+   → 새 도메인 referrer 를 NotebookLM 다운로드로 안 봄 → 파일명 개입 안 됨.
+
+### 해결 (v0.4.56)
+
+- `manifest.json`: `host_permissions` / `content_scripts.matches` 에 `https://notebook.google.com/*`
+  추가 (구 도메인도 유지 — redirect 전 페이지·과거 저장 URL 호환).
+- `background.js`: 상단에 `NLM_HOME_URL` + `NLM_HOST_RE` + `isNotebookLMUrl(url)` 헬퍼.
+  위 4·5·6 을 전부 헬퍼로 교체. **호스트 검사는 리터럴 `startsWith`/`includes` 금지, 헬퍼만.**
+- `popup.js`: `activeNotebookTab` 정규식으로 두 호스트 허용.
+- 저장된 URL (`lastScanResult` per-notebook 캐시 키, `notebookUrlMap`, 실패 selection 의
+  `notebookUrl`) 은 구 호스트 그대로 둠 — 열면 redirect 되고 content script 는 새 도메인에서
+  주입되므로 동작. 캐시 키만 1회 miss (풀 스캔 1회) 후 새 호스트로 갱신.
+
+### 학습
+
+- **"전 기능 동시 사망 + 셀렉터 에러 없음" 은 도메인/권한 문제부터 의심.** 셀렉터 리팩터
+  전에 `location.href` 부터 찍어볼 것.
+- 호스트 리터럴을 여러 파일에 흩뿌리지 말 것 — 이번에 manifest 2곳 + background 3곳 +
+  popup 1곳. 앞으로 새 도메인이 또 나오면 `NLM_HOST_RE` + manifest 두 배열만.
+- host_permissions 추가는 스토어 업데이트 시 사용자에게 **새 권한 승인 프롬프트** 를 띄우고,
+  승인 전까지 익스텐션이 비활성화될 수 있다 (Chrome 정책). 릴리스 노트에 안내 필요.
+
+---
+
+## 34. "모든 노트북 스캔" 가속 — 2-워커 병렬 + 빈 노트북 조기 종료 + 캐시 수명 (2026-08-21, v0.4.57)
+
+### 배경
+
+`runScanAll` 은 노트북마다 탭을 열어 카드를 읽는다. 노트북이 수십 개면 벽시계 시간이
+"노트북 수 × (탭 열기 + 카드 대기 + 닫기)" 로 선형 증가하는데, 실측상 지배적인 두 비용이
+있었다:
+
+1. **직렬 처리** — 탭 하나가 완전히 끝나야 다음 노트북을 시작.
+2. **빈 노트북의 풀 타임아웃** — 음성개요가 0개인 노트북은 `waitForAudioCards` 가
+   `NOTEBOOK_CARDS_TIMEOUT`(12s)을 끝까지 소진했다. 카드가 "아직 안 뜬 것" 과 "원래 없는 것"
+   을 구분할 근거가 없었기 때문.
+
+### 해결 (v0.4.57)
+
+**(1) 2-워커 병렬 (`SCAN_CONCURRENCY = 2`)**
+
+`homeEntries` 를 공유 커서(`nextIdx`)로 소비하는 워커 2개를 `Promise.all` 로 돌린다.
+결과는 완료 순서와 무관하게 `results[i]` 인덱스 슬롯에 기록해 **홈 목록 순서를 보존**
+(§25 pubDate / 정렬 전제가 깨지지 않음).
+
+- **3+ 로 안 올린 이유**: 빠른 연속 `tabs.create` 가 `TRANSIENT_TAB_ERROR_RE` 빈도를 올리고,
+  `withTabRetry` backoff 로 이득을 그대로 반납한다 (§14 계열 문제).
+- **자동 강등**: transient tab error 가 한 번이라도 나면 `degraded = true` → 보조 워커
+  (`workerId > 0`) 가 스스로 종료해 **순차 모드로 내려간다.** 탭 API 가 예민한 환경
+  (탭바 드래그 중, 다른 탭 조작 익스텐션) 에서 병렬이 사고를 키우지 않게 하는 안전판.
+- 보조 워커는 `sleep(400 * workerId)` 로 시작을 어긋내 동시 `tabs.create` 겹침을 줄인다.
+- `MAX_CONSEC_TAB_ERRORS`(5) 는 **워커 합산 연속** 의미로 유지 — 어느 워커든 성공이 하나
+  끼면 리셋. 도달 시 `abortErr` 로 전 워커 중단 후 throw.
+- cancel/abort 시 `results.filter(Boolean)` 로 빈 슬롯만 제거하고, **부분 결과는
+  `lastScanResult` 로 persist 하지 않는다** — 부분 목록이 (c) whole-scan 캐시로 재사용되면
+  30분간 노트북이 통째로 누락된다 (§26 의 "0개 조기 완료" 와 같은 실패 모드).
+
+**(2) 빈 노트북 조기 종료 (`EMPTY_SCAN_MIN_MS` 5s / `EMPTY_SCAN_CONFIRMS` 3)**
+
+`waitForAudioCards` 가 "카드 0개" 응답을 받았을 때, `cover.dateAttr` 가 채워졌으면
+(=SPA 가 커버 헤더까지 렌더 완료) 빈 노트북 후보로 보고 `emptyStreak++`. **연속 3회 +
+최소 5초** 를 둘 다 넘겨야 조기 반환한다. 카드가 하나라도 보이면 streak 리셋, 커버조차
+없으면 초기 렌더 중이므로 카운트에 넣지 않는다.
+
+- 이중 가드(시간 하한 + 연속 횟수)인 이유: Studio 패널(`.artifact-item-button`)이 커버보다
+  **늦게** 붙는 race(§1/§27)가 있어 단발 "0개" 로 빈 노트북을 확정하면 v0.4.52 이전의
+  "새 카드 못 찾음 → 자동 skip 매장"(§27/§28) 을 되살리게 된다.
+- 절감: 빈 노트북당 12s → ~5s (~7s/노트북).
+
+**(3) per-notebook 캐시 4h → 24h + `local` 영속화**
+
+- `PER_NOTEBOOK_TTL_MS` 4h → **24h**. 캐시 재사용의 1차 판정은 어디까지나 `modifiedHint`
+  일치이고 TTL 은 hint 가 놓치는 변경에 대비한 안전망일 뿐이라, 정확도 손실은 "hint 는 안
+  변했는데 내용이 변한" 희귀 케이스가 하루 안에 잡히느냐 정도. 대신 하루 1회 스캔
+  워크플로에서 변동 없는 노트북의 탭 열기가 전부 스킵된다.
+- `persistLastScanResult` 가 **session + local 이중 저장**. 예전엔 session 성공 시 local 을
+  건너뛰어 브라우저 재시작 시 per-notebook 캐시가 통째로 증발 → 다음 scan:all 이 완전
+  콜드 스캔이었다. audios 는 메타데이터만이라 노트북당 수 KB — `local`(≈10MB) 부담 없고
+  `sync` 가 아니므로 per-item 8KB 한도(§24)와도 무관.
+
+### 수정 시 체크리스트
+
+1. 결과를 **인덱스 슬롯**(`results[i]`)에 쓰는가? — `push` 로 바꾸면 완료 순서대로 섞여
+   홈 목록 순서가 깨진다.
+2. transient tab error 시 `degraded` 로 **순차 강등** 되는가? 동시성을 올릴 거면 이 강등과
+   `sleep(400 * workerId)` stagger 를 같이 유지.
+3. abort/cancel 경로가 여전히 **부분 결과를 persist 하지 않는가?** (§26 재발 방지)
+4. 빈 노트북 조기 종료가 `cover.dateAttr` 존재 + 연속 확인 + 시간 하한 **셋 다** 를 요구하는가?
+   하나라도 빼면 §27 (새 카드 race → 자동 skip) 이 되살아난다.
+5. 캐시 TTL 을 더 늘릴 거면 `modifiedHint` 추출이 실패해도 안전한지 확인 — hint=null 이면
+   캐시가 아예 동작하지 않아(매번 풀 스캔) 안전 쪽으로 실패한다.
+
+### 학습
+
+- **동시성은 "성능 이득 ↔ 플랫폼 API 안정성" 트레이드오프.** Chrome tabs API 는 2 까지가
+  안전하고 그 위는 retry backoff 로 이득이 상쇄됐다. 이득이 상쇄되는 지점을 실측으로
+  잡고, 실패 징후(transient error) 가 보이면 **자동으로 보수적 모드로 내려가게** 하는 편이
+  고정 동시성보다 견고하다.
+- **"아직 안 온 것" 과 "원래 없는 것" 을 구분하는 신호를 먼저 찾을 것.** 여기선
+  `cover.dateAttr`(렌더 완료 신호) 가 그 역할을 했고, 그 위에 시간·횟수 이중 가드를 얹어야
+  race 를 자동 skip 사고로 키우지 않는다.
+
+---
+
+## 35. `.artifact-more-button` 클래스 제거 → 단건/bulk 전부 "⋮ 버튼을 못 찾음" (2026-09-18, v0.4.58)
+
+### 증상
+
+popup 에서 [받기] 를 누르면 카드 상태가 빨간 `✗` 로 바뀌고 (툴팁: `⋮ 버튼을 못 찾음`) 카드가
+목록에 그대로 남음. `bulk: 1개 처리 완료` 배너는 성공/실패 무관하게 루프 종료를 뜻해 오해를
+부름. 단건 (`clickDownload`) 과 bulk (`download:prepare`) 가 같은 `SEL.moreButton` 을 쓰므로
+**두 경로가 동시에** 죽는다. 스캔은 멀쩡 (카드/제목/artifact-labels 는 그대로).
+
+### 원인
+
+NotebookLM 카드의 ⋮ 버튼에서 `artifact-more-button` 클래스가 사라짐. 실측 DOM (2026-09-18):
+
+```
+button.mdc-icon-button.mat-mdc-icon-button.mat-mdc-menu-trigger[aria-label="더보기"][aria-haspopup="menu"]
+  └ mat-icon "more_vert"
+```
+
+카드 안 버튼은 `artifact-stretched-button`(카드 전체), `[aria-label="재생"]`(음성만), ⋮ 세 개.
+메뉴 항목 (`[role="menuitem"]`, `save_alt 다운로드`) 은 변화 없음.
+
+### 수정
+
+`SEL.moreButton` 을 폴백 체인으로: 옛 클래스 → `button.mat-mdc-menu-trigger[aria-haspopup="menu"]`
+→ `button[aria-label="더보기"|"More"|"Mehr"]`. 재생 버튼은 menu trigger 가 아니라 안 섞이고, 카드당
+정확히 1개 매칭 확인.
+
+### 교훈
+
+- **"⋮ 버튼을 못 찾음" / "메뉴 항목 못 찾음" 은 셀렉터 회귀 1순위 — 스캔이 되는데 받기만 죽으면
+  `SEL.moreButton` / `SEL.menuItem` 부터 실 DOM 과 대조.** 클래스명보다 aria/role 속성이 오래
+  산다 (Angular Material 구조 속성). 앞으로 셀렉터는 semantic 속성 폴백을 같이 둘 것.
+- popup 의 실패 사유가 툴팁에만 있어 사용자가 "그냥 남아있음" 으로 인지 → 진단이 한 턴 늦어짐.
+  (실패 문구 인라인 표시 / `성공 M · 실패 K` 배너는 후속 개선 후보.)
+
+---
+
 ## 검증된 전체 흐름 (v0.4.0, 2026-04-29)
 
 ```

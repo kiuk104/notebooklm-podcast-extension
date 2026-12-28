@@ -33,6 +33,40 @@
 <h1>Detailed changelog</h1>
 <p class="sub">Full commit history at <a href="https://github.com/kiuk104/notebooklm-podcast-extension/commits/main" target="_blank">GitHub commits</a>. Below are user-visible changes only, newest first.</p>
 
+<h3>v0.4.58 (2026-09-18) — Fix [Download] failing because the ⋮ button was not found</h3>
+<ul>
+  <li><strong>Fixed single and bulk downloads all failing while scanning still worked.</strong> NotebookLM changed the markup of the ⋮ button on its cards, so the extension could no longer find it (a red <code>✗</code> on the card, with "⋮ 버튼을 못 찾음" — "⋮ button not found" — in its tooltip). The new button is now recognized, and the extension also looks it up by role and label (KO/EN/DE), which makes it less likely to break when names change again.</li>
+</ul>
+
+<h3>v0.4.57 (2026-08-21) — Faster "Scan all notebooks"</h3>
+<ul>
+  <li><strong>Parallel sweep</strong> — notebooks that actually need to be opened (cache miss) are now scanned <strong>two at a time</strong>, cutting the wall-clock time of a full sweep substantially. If even one tab error occurs, the sweep automatically falls back to the previous one-at-a-time mode, so stability is unchanged on machines where tab operations are fragile.</li>
+  <li><strong>Notebooks without audio overviews are skipped sooner</strong> — the scan used to wait the full 12 s for cards to appear. Now, once the notebook cover has rendered, a repeated "no cards" confirmation (at least ~5 s) moves on to the next notebook right away. Accounts with many card-less notebooks save up to ~7 s per notebook.</li>
+  <li><strong>More rescans skipped for unchanged notebooks</strong> — the per-notebook change-detection cache now lasts <strong>24 hours</strong> instead of 4, and scan results <strong>survive a browser restart</strong>. In a scan-once-a-day workflow, unchanged notebooks are never opened in a tab at all. (A new audio overview changes the notebook's change hint, so it is rescanned automatically; Shift+click still forces a full scan.)</li>
+</ul>
+
+<h3>v0.4.56 (2026-08-18) — Support NotebookLM's move to notebook.google.com</h3>
+<ul>
+  <li><strong>Fixed all features (popup card detection, scanning, single and bulk downloads) failing after NotebookLM was rebranded to "Gemini Notebook" and moved from <code>notebooklm.google.com</code> to <code>notebook.google.com</code></strong> — the new domain is now declared in permissions and the content script, and URL checks accept both hosts. Chrome may ask you to approve the new site permission after updating; please allow it.</li>
+</ul>
+
+<h3>v0.4.55 (2026-07-12) — Fix bulk download succeeding on only the first card / local files not being deleted</h3>
+<ul>
+  <li><strong>Fixed bulk download succeeding on exactly one card and timing out on all the rest.</strong> When the dedicated download window slips behind your working window, the browser stops repainting that tab — and the download preparation step was waiting on a repaint that never came (it looked like "the download window disappeared"). That step no longer depends on painting, so it works while the window is covered.</li>
+  <li><strong>Fixed every notebook after the first failing with "could not find the Download menu item".</strong> A Chrome behavior change left the reused download tab in a hidden state, and NotebookLM refuses to start a download from a hidden tab. The extension now <strong>opens a fresh download window for each notebook</strong>. A small window briefly appears and disappears at each notebook boundary, but it <strong>never steals focus</strong> from the window you are working in. ⚠️ If you click your main browser window while a bulk download is running, the remaining cards of that notebook may fail — use [Retry N failed] to recover them.</li>
+  <li><strong>Fixed downloaded files staying in your Downloads folder even with "delete the local download after a successful push" enabled.</strong> When the upload finished before the local download did, the deletion was only queued in memory — and that queue vanished whenever the extension went idle. The deletion is now persisted and carried out when the download completes (or after the next browser start). The download entry is erased only after the file itself was deleted.</li>
+</ul>
+
+<h3>v0.4.54 (2026-06-20) — Bulk download reliability / unskip button / stable episode order</h3>
+<ul>
+  <li><strong>Fixed bulk download failing on every card with "card not found".</strong> NotebookLM's new responsive layout collapses the audio overview (Studio) panel on narrow windows, so no cards were rendered at all. The dedicated download window is now sized to a desktop width, which keeps the cards rendered.</li>
+  <li><strong>Fixed results reading "0 succeeded / N failed" for episodes that were in fact uploaded to GitHub.</strong> When NotebookLM's server took a long time to prepare a file, the progress watchdog misread the quiet period as a stall. Start-up now gets its own, more generous grace period, and a card that succeeds late is automatically corrected from failed to succeeded.</li>
+  <li><strong>Fixed brand-new audio overviews failing in bulk download and being auto-skipped.</strong> A freshly created card renders its identifier late, so it read as "card not found", was mistaken for a deleted card, and was buried in the skip list. The scan now waits up to 14 s for the card, and auto-skips store the date as well, so skipped entries no longer drift and reappear as new on the next scan.</li>
+  <li><strong>Added an [Unskip] button to skipped cards in the popup</strong> (KO/EN/DE) — unskip without opening the manage page; the row turns into a normal new card on the spot.</li>
+  <li><strong>Fixed episodes created on the same day shuffling between rebuilds in podcast apps.</strong> Filenames carry no time of day, so same-day episodes all shared one publication timestamp. Same-day groups now get second-level timestamps in display order, which pins the order.</li>
+  <li><strong>Guarded against "Scan all notebooks" finishing early with 0 notebooks.</strong> The home-page list is now waited for before it is read, and if the "featured notebooks" filter would exclude everything, the sweep falls back to including all of them.</li>
+</ul>
+
 <h3>v0.4.51 (2026-06-17) — Fix skipped cards reappearing in the popup scan list / sort lists by creation date</h3>
 <ul>
   <li><strong>Fixes skipped cards showing up as new again in the popup's scan list.</strong> Skip storage/matching (v0.4.49) and the "Pick &amp; download" tree (manage page) were already fixed, but <strong>the popup's "Scan current notebook" / "Scan all notebooks" lists alone never consulted the skip list</strong> — so skipped cards were classified as new, checked by default, and counted in "N new". The actual download filtered them out anyway, but they still appeared back in the list. The popup now shows skipped cards dimmed as "⊘ skipped" (checkbox disabled) and counts them separately as "N skipped", excluded from "N new". Unskip from the manage page.</li>

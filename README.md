@@ -54,6 +54,14 @@ NotebookLM 의 음성개요(Audio Overview)를 본인 GitHub repo 로 자동 pus
 - [x] **추천 노트북 스캔 제외** — NotebookLM 홈의 "추천 노트북"(Google 제공 샘플/공유)이 내 노트북과 함께 스캔되던 문제 수정. `content.js` 가 홈 헤딩을 document-order 기준으로 "추천" 섹션 카드를 분류해 제외, "최근 노트북"(내 노트북)만 처리. 헤딩 미매칭 시 전부 포함 = 무회귀. IMPLEMENTATION_NOTES §22 (v0.4.48)
 - [x] **feed.xml 갱신 누락 자동 복구** — push 후 feed 재빌드가 SW 종료/transient 오류로 누락돼 `feed.xml` 이 `episodes/` 보다 뒤처지던 문제(실측 10일 stale → 팟캐스트 앱에 새 에피소드 안 보임). 재빌드 backoff 재시도 + bulk/scan 종료·SW 기동 시 reconcile. IMPLEMENTATION_NOTES §23 (v0.4.48)
 
+- [x] **스킵 목록 `local` 이전** — `sync` per-item 8KB 한도에 걸려 ~40건에서 잘리며 스킵이 재출현하던 churn 수정. `local.skippedEntries`(full) + `sync.skippedShortIds`(식별자 미러). IMPLEMENTATION_NOTES §24 (v0.4.49)
+- [x] **팝업 스캔 목록 스킵 반영 + 생성일 정렬** — 팝업 목록만 스킵 목록을 안 봐 스킵 카드가 신규로 재출현하던 문제 수정, "⊘ 스킵됨" 표시 + "신규" 집계 제외. 스캔 목록/선택 트리를 노트북 생성일 최신순 정렬 (v0.4.51)
+- [x] **bulk 신뢰성 + 피드 순서 안정화** — ① 다운로드 창 폭 800→1280 (좁은 창에서 NotebookLM 이 음성개요 패널을 접어 전 카드 "카드 못 찾음"), ② stall 워치독 start-grace(180s)↔idle(90s) 분리 + 늦은 성공 reconcile ("GitHub ✓ 인데 실패 N" 모순 해소), ③ `findCard` 14s 폴링 + 자동 skip 에 date 동반 (새 카드 race → 자동 skip 매장 방지), ④ 같은 날 에피소드 pubDate 초 단위 합성, ⑤ scan:all 0개 조기완료 가드, ⑥ 팝업 [스킵 해제] 버튼. IMPLEMENTATION_NOTES §25~§29 (v0.4.54)
+- [x] **bulk hidden 탭 대응** — ① `download:prepare` 의 `requestAnimationFrame` → `setTimeout` (hidden 탭은 rAF 영구 pause → 첫 카드만 성공), ② 단일 탭 재사용 폐기 → 노트북마다 `windows.create({focused:false})` (재사용 탭이 occluded → hidden → 노트북 2+ 전멸), ③ 로컬 다운로드 자동 삭제를 `local.pendingLocalDeletes` + top-level `downloads.onChanged` + 기동 sweep 으로 영속화 (SW 종료로 in-memory 리스너가 증발해 파일이 남던 문제). IMPLEMENTATION_NOTES §30~§32 (v0.4.55)
+- [x] **NotebookLM 도메인 이전 대응** — "Gemini Notebook" 리브랜딩으로 `notebooklm.google.com` → `notebook.google.com` 이동, 셀렉터는 그대로인데 host_permissions / content_scripts / URL 검사가 전부 무력화돼 전 기능 정지. 두 호스트 선언 + `isNotebookLMUrl()` 헬퍼로 통일. IMPLEMENTATION_NOTES §33 (v0.4.56)
+- [x] **"모든 노트북 스캔" 가속** — ① 캐시 미스 노트북을 2-워커 병렬 스캔 (transient tab error 시 순차 자동 강등), ② 빈 노트북 조기 종료 (12s 풀 타임아웃 → ~5s, `cover.dateAttr` + 연속 3회 이중 가드), ③ per-notebook 캐시 4h → 24h + `local` 영속화로 브라우저 재시작 후에도 유효. IMPLEMENTATION_NOTES §34 (v0.4.57)
+- [x] **⋮ 버튼 셀렉터 회귀 수정** — NotebookLM 이 `artifact-more-button` 클래스를 제거해 스캔은 되는데 단건/bulk 받기가 전부 "⋮ 버튼을 못 찾음" 으로 실패. 옛 클래스 → `mat-mdc-menu-trigger[aria-haspopup="menu"]` → `aria-label`(한/영/독) 폴백 체인으로 교체. IMPLEMENTATION_NOTES §35 (v0.4.58)
+
 ## 설치
 
 ### Chrome Web Store (권장)
@@ -74,7 +82,7 @@ NotebookLM 의 음성개요(Audio Overview)를 본인 GitHub repo 로 자동 pus
 
 ## 사용
 
-1. NotebookLM 에서 음성개요가 있는 노트북 페이지를 엽니다 (`https://notebooklm.google.com/notebook/<id>`)
+1. NotebookLM 에서 음성개요가 있는 노트북 페이지를 엽니다 (`https://notebook.google.com/notebook/<id>` — 구 `notebooklm.google.com` 도 redirect 되어 동작)
 2. **그 페이지에서 F5 한 번** — content script 가 inject 되도록
 3. 툴바에서 익스텐션 아이콘 클릭 → **[현재 노트북 스캔]**
 4. 노트북 제목 / 생성일 + 음성개요 목록이 표시됩니다
@@ -107,7 +115,7 @@ NotebookLM UI 가 바뀌어 동작이 깨지면 [src/content.js](src/content.js)
 | `debugger` | bulk sweep 의 download 메뉴 클릭에 trusted input 주입 (NotebookLM 의 isTrusted/userActivation 게이트 우회) |
 | `offscreen` | m4a/mp4 → mp3 transcode 를 위한 offscreen document (AudioContext + lamejs) |
 | `notifications` | bulk 종료 시 OS 알림으로 성공/실패 카운트 안내 (관리 페이지 닫혀 있어도) |
-| `host_permissions: notebooklm.google.com` | 페이지 DOM 스캔 |
+| `host_permissions: notebook.google.com`, `notebooklm.google.com` | 페이지 DOM 스캔 (2026-08 도메인 이전 후 두 호스트 모두) |
 | `host_permissions: *.googleusercontent.com, *.usercontent.google.com, accounts.google.com, lh3.google.com` | audio CDN + 인증 redirect 체인 통과 ([IMPLEMENTATION_NOTES §2](IMPLEMENTATION_NOTES.md)) |
 | `host_permissions: api.github.com` | 본인 repo 에 audio / RSS push |
 
