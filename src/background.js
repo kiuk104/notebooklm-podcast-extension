@@ -20,6 +20,16 @@ import { rebuildFeed, FILENAME_RE } from "./feed.js";
 // host_permissions 밖이라 CORS 차단; page-world fetch via executeScript →
 // CDN 이 ACAO 헤더를 notebooklm origin 으로 안 줘서 CORS 차단.)
 
+// NotebookLM 호스트. 2026-08 "Gemini Notebook" 리브랜딩으로 notebooklm.google.com →
+// notebook.google.com 으로 이동 (구 도메인은 새 도메인으로 redirect). 페이지 DOM 은 그대로였고
+// 도메인만 바뀌어 host_permissions / content_scripts / URL 검사 전부가 무력화됐던 사고
+// (IMPLEMENTATION_NOTES.md §33). 호스트 검사는 항상 이 헬퍼로 — 리터럴 startsWith 금지.
+const NLM_HOME_URL = "https://notebook.google.com/";
+const NLM_HOST_RE = /^https:\/\/(notebook|notebooklm)\.google\.com(\/|$)/;
+function isNotebookLMUrl(url) {
+  return NLM_HOST_RE.test(url || "");
+}
+
 const expectedQueue = [];
 const STALE_MS = 5 * 60 * 1000;
 // content.js 가 동일한 가드를 갖지만, popup/content 우회로 들어오는 메시지에
@@ -842,8 +852,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   const fromNotebookLM =
-    (item.referrer || "").includes("notebooklm.google.com") ||
-    (item.url || "").includes("notebooklm.google.com");
+    isNotebookLMUrl(item.referrer) || isNotebookLMUrl(item.url);
 
   // 만료된 항목 정리
   const now = Date.now();
@@ -884,44 +893,133 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 });
 
 // chrome.downloads.removeFile + erase 로 디스크 + history 정리. download 가 아직
-// in-progress 면 onChanged 로 complete 대기 후 처리. 옵션 OFF 면 no-op.
+// in-progress 면 storage.local 의 pending 목록에 기록하고 top-level onChanged 가
+// 완료 시점에 처리 — SW 가 그 사이 idle 종료돼도 이벤트가 SW 를 깨워 삭제가
+// 유실되지 않는다 (§32). 옵션 OFF 면 no-op.
+//
+// in-progress 가 드문 케이스가 아닌 이유: pushEpisode 가 dedup hit 이면 ghList 한
+// 번으로 즉시 resolve 하는데, 로컬 다운로드는 NotebookLM 서버 준비 지연 + 수십 MB
+// 전송으로 몇 분 뒤에나 끝난다. 옛 구현(in-memory onChanged 리스너)은 bulk 종료
+// 30s 후 SW 가 죽으면 리스너째 증발 → 파일이 Downloads 에 영구히 남았다.
+const PENDING_LOCAL_DELETE_KEY = "pendingLocalDeletes"; // { [downloadId]: queuedAtMs }
+const PENDING_LOCAL_DELETE_TTL_MS = 24 * 60 * 60 * 1000;
+
+// removeFile 성공 후에만 erase — 순서 반대면 삭제 실패 시 파일은 남는데 Chrome
+// 다운로드 목록에서 흔적만 사라져 사용자가 확인/정리할 방법도 없어진다.
+async function removeLocalDownload(downloadId) {
+  try {
+    await chrome.downloads.removeFile(downloadId);
+  } catch (e) {
+    console.warn(`[localDelete] removeFile 실패 id=${downloadId}: ${e.message}`);
+    return false;
+  }
+  try { await chrome.downloads.erase({ id: downloadId }); } catch {}
+  console.log(`[localDelete] removed id=${downloadId}`);
+  return true;
+}
+
+async function getPendingLocalDeletes() {
+  const got = await chrome.storage.local.get(PENDING_LOCAL_DELETE_KEY).catch(() => ({}));
+  return got[PENDING_LOCAL_DELETE_KEY] || {};
+}
+
+async function setPendingLocalDeletes(map) {
+  if (Object.keys(map).length === 0) {
+    await chrome.storage.local.remove(PENDING_LOCAL_DELETE_KEY).catch(() => {});
+  } else {
+    await chrome.storage.local.set({ [PENDING_LOCAL_DELETE_KEY]: map }).catch(() => {});
+  }
+}
+
 async function deleteLocalDownloadIfEnabled(downloadId) {
   if (!downloadId) return;
   const cfg = await cfgGet(["deleteLocalOnPushSuccess"]);
   // default ON — 사용자가 명시적으로 false 설정하지 않은 한 자동 삭제.
   if (cfg.deleteLocalOnPushSuccess === false) return;
-  const doRemove = async () => {
-    try { await chrome.downloads.removeFile(downloadId); } catch {}
-    try { await chrome.downloads.erase({ id: downloadId }); } catch {}
-  };
   try {
     const items = await chrome.downloads.search({ id: downloadId });
     const it = items?.[0];
-    if (!it) return;
+    if (!it || it.state === "interrupted") return;
     if (it.state === "complete") {
-      await doRemove();
+      await removeLocalDownload(downloadId);
       return;
     }
-    // in_progress — onChanged 로 complete 대기. 5분 timeout 으로 안전 그물.
-    const listener = (delta) => {
-      if (delta.id !== downloadId) return;
-      if (delta.state?.current === "complete") {
-        chrome.downloads.onChanged.removeListener(listener);
-        clearTimeout(timer);
-        doRemove();
-      } else if (delta.state?.current === "interrupted") {
-        chrome.downloads.onChanged.removeListener(listener);
-        clearTimeout(timer);
-      }
-    };
-    chrome.downloads.onChanged.addListener(listener);
-    const timer = setTimeout(() => {
-      chrome.downloads.onChanged.removeListener(listener);
-    }, 5 * 60 * 1000);
+    // in_progress — pending 등록 후 onChanged / 부팅 sweep 에 맡긴다.
+    const map = await getPendingLocalDeletes();
+    map[downloadId] = Date.now();
+    await setPendingLocalDeletes(map);
+    console.log(`[localDelete] pending (in_progress) id=${downloadId}`);
+    // 등록하는 사이 완료됐으면 onChanged 가 이미 지나갔을 수 있음 — 한 번 더 확인.
+    const again = await chrome.downloads.search({ id: downloadId });
+    if (again?.[0]?.state === "complete") {
+      await resolvePendingLocalDelete(downloadId);
+    }
   } catch (e) {
     console.warn("[localDelete] search 실패:", e.message);
   }
 }
+
+// pending 에 있는 download 를 삭제 시도하고 목록에서 정리. removeFile 실패(파일
+// 잠금 등)면 pending 에 남겨 다음 SW 기동 sweep 이 재시도, TTL 로 최종 포기.
+async function resolvePendingLocalDelete(downloadId) {
+  const map = await getPendingLocalDeletes();
+  if (!(downloadId in map)) return;
+  const cfg = await cfgGet(["deleteLocalOnPushSuccess"]);
+  if (cfg.deleteLocalOnPushSuccess === false) {
+    // 대기 중 사용자가 옵션을 껐으면 파일 보존 의사 — pending 만 정리.
+    delete map[downloadId];
+    await setPendingLocalDeletes(map);
+    return;
+  }
+  const ok = await removeLocalDownload(downloadId);
+  if (ok || Date.now() - map[downloadId] > PENDING_LOCAL_DELETE_TTL_MS) {
+    delete map[downloadId];
+    await setPendingLocalDeletes(map);
+  }
+}
+
+// top-level 등록 — pending download 가 완료될 때 SW 가 죽어 있어도 이 이벤트가
+// SW 를 깨운다 (in-memory 리스너와 달리 유실 없음).
+chrome.downloads.onChanged.addListener((delta) => {
+  const state = delta.state?.current;
+  if (state !== "complete" && state !== "interrupted") return;
+  (async () => {
+    const map = await getPendingLocalDeletes();
+    if (!(delta.id in map)) return;
+    if (state === "interrupted") {
+      delete map[delta.id];
+      await setPendingLocalDeletes(map);
+      return;
+    }
+    await resolvePendingLocalDelete(delta.id);
+  })().catch((e) => console.warn("[localDelete] onChanged:", e.message));
+});
+
+// SW 기동 시 sweep — onChanged 이벤트가 어떤 이유로든 유실된 pending 을 회수.
+// 목록이 비어 있으면 storage get 한 번으로 끝나 매 기동 비용이 미미하다.
+async function sweepPendingLocalDeletes() {
+  const map = await getPendingLocalDeletes();
+  const ids = Object.keys(map);
+  if (ids.length === 0) return;
+  console.log(`[localDelete] sweep: pending ${ids.length}건`);
+  for (const idStr of ids) {
+    const id = Number(idStr);
+    try {
+      const it = (await chrome.downloads.search({ id }))?.[0];
+      if (!it || it.state === "interrupted" || Date.now() - map[idStr] > PENDING_LOCAL_DELETE_TTL_MS) {
+        const cur = await getPendingLocalDeletes();
+        delete cur[idStr];
+        await setPendingLocalDeletes(cur);
+        continue;
+      }
+      if (it.state === "complete") await resolvePendingLocalDelete(id);
+      // in_progress → 유지, onChanged 가 처리.
+    } catch (e) {
+      console.warn(`[localDelete] sweep id=${id}:`, e.message);
+    }
+  }
+}
+sweepPendingLocalDeletes().catch(() => {});
 
 function notifyPush(detail) {
   chrome.runtime.sendMessage({ type: "push:result", ...detail }).catch(() => {
@@ -1313,10 +1411,13 @@ function pushTaskError(err) {
 // 이전 결과를 그대로 보여주고, 관리 페이지의 [신규 받기] 도 같은 결과를 사용.
 async function persistLastScanResult(notebooks) {
   const data = { notebooks, scannedAt: Date.now() };
-  try { await chrome.storage.session.set({ lastScanResult: data }); }
-  catch {
-    try { await chrome.storage.local.set({ lastScanResult: data }); } catch {}
-  }
+  // session + local 이중 저장. 예전엔 session 성공 시 local 을 안 썼는데, 그러면
+  // 브라우저 재시작 시 per-notebook 캐시(a)가 통째로 증발해 다음 scan:all 이 완전
+  // 콜드 스캔이 됐다. local 에도 항상 써서 재시작 후에도 modifiedHint 매칭으로 탭
+  // 열기를 스킵. audios 는 메타데이터만이라 노트북당 수 KB — local(≈10MB, §24)
+  // 부담 없음 (sync 가 아니므로 per-item 8KB 한도와도 무관).
+  try { await chrome.storage.session.set({ lastScanResult: data }); } catch {}
+  try { await chrome.storage.local.set({ lastScanResult: data }); } catch {}
 }
 
 async function loadLastScanResult() {
@@ -1773,53 +1874,35 @@ async function withTabRetry(fn, label, maxAttempts = 5) {
 const BULK_WINDOW_OPTS = { left: -620, top: 0, width: 1280, height: 600 };
 
 let bulkWindowId = null;
-// bulk window 안에서 노트북 간 재사용되는 단일 탭의 ID. 매 노트북마다 chrome.tabs.create
-// 를 호출하면 Windows OS 가 SetForegroundWindow 로 popup 을 foreground 로 raise 시킴
-// (focused:false 가 honor 되지 않는 거동, v0.4.43 시점 Chrome 에서 확인). 대신 단일 탭을
-// chrome.tabs.update 로 navigate 만 하면 raise 트리거 자체가 없음.
+// 현재 bulk window 안의 탭 ID. 노트북마다 새 창을 만들므로 노트북당 1개씩 갱신된다.
 let bulkTabId = null;
-// debugger 는 탭 단위로 attach. 탭이 재사용되니 attach 도 세션당 1회.
+// debugger 는 탭 단위로 attach. 노트북마다 새 탭이라 attach 도 노트북마다 1회.
 let bulkDebuggerAttached = false;
 
-// bulk window + 그 안의 단일 탭을 보장하고 `url` 로 navigate. 탭 ID 반환.
+// bulk window 를 노트북마다 새로 만들고 `url` 로 띄운다. 탭 ID 반환.
 //
-// 설계 의도 — 매 노트북마다 chrome.tabs.create 를 호출하지 않는다:
-//   v0.4.43 시점 Chrome 에선 chrome.windows.create({focused:false}) 가 Windows OS 에서
-//   honor 되지 않아 popup 이 foreground 로 raise 됨. tabs.create({active:true}) 도
-//   동일한 raise 를 트리거. chrome.windows.update({focused:true}) 로 복원해도 Windows
-//   SetForegroundWindow 제한 정책에 막혀 무시되거나 taskbar flash 만 발생.
+// 설계 변경 (v0.4.55 → §31) — 단일 탭 재사용을 버리고 노트북마다 windows.create:
+//   §21(v0.4.45)은 "Chrome 이 focused:false 를 honor 안 해 매 tabs.create 가 popup 을
+//   foreground 로 raise 한다" 를 전제로 단일 탭을 chrome.tabs.update 로 navigate 만 했다.
+//   그런데 후속 Chrome 빌드가 focused:false 를 honor 하기 시작하면서(실측 로그
+//   `created … focused=false`) 그 재사용 탭이 메인 창 뒤로 가려져 occluded → 페이지
+//   visibilityState='hidden' 이 된다. hidden 탭에선 NotebookLM 이 ⋮ 메뉴/다운로드 트리거를
+//   거부(§9/§10)해 노트북 2+ 가 전부 "메뉴 항목 못 찾음" / push no-start 로 실패했다.
 //
-// 회피: 노트북 1 에서 windows.create 가 popup + 첫 탭을 한 번에 만든다 (1회 raise 발생
-// 가능성 있음). 노트북 2+ 에서는 같은 탭을 chrome.tabs.update(tabId, {url}) 로 navigate
-// — tabs.create 호출이 없으니 raise 도 안 일어남. debugger.attach 도 1회만 → 디버그
-// 배너 raise 도 1회만. 화면 전환 빈도가 세션당 최대 1회로 감소.
+//   해결: 노트북마다 직전 창을 닫고 windows.create({focused:false}) 로 새 창을 띄운다.
+//   갓 생성된 focused:false 창은 포커스를 안 뺏으면서 z-order 상 앞(visible)에 떠 그
+//   노트북 처리 동안 visibilityState='visible' 을 유지한다(실측: 노트북 1 은 항상 이
+//   상태로 성공했다). 매 노트북 창이 잠깐 나타나는 화면 전환은 감수 — 단 focused:false 라
+//   포커스 강탈은 없다(§21 의 raise 회귀보다 약한 버전). 한 노트북 안의 여러 카드는 같은
+//   탭을 재사용하므로(closeManagedTab 의 bulkTab 분기) 창 재생성은 노트북 경계에서만.
+//
+//   ⚠ 한계: 처리 중 사용자가 메인 창을 클릭하면 bulk 창이 뒤로 가려져 그 노트북의 남은
+//   카드가 실패할 수 있다(retryable — failedSelections 로 들어가 [실패 재시도] 대상). 더
+//   강한 보장이 필요하면 노트북마다 windows.update({focused:true}) 로 명시적 raise (§31 학습).
 async function ensureBulkTab(url) {
-  if (bulkWindowId !== null) {
-    try { await chrome.windows.get(bulkWindowId); }
-    catch (e) {
-      console.log(`[bulkTab] window stale id=${bulkWindowId}: ${e.message}`);
-      bulkWindowId = null;
-      bulkTabId = null;
-      bulkDebuggerAttached = false;
-    }
-  }
-  if (bulkTabId !== null) {
-    try { await chrome.tabs.get(bulkTabId); }
-    catch {
-      bulkTabId = null;
-      bulkDebuggerAttached = false;
-    }
-  }
-
-  if (bulkTabId !== null) {
-    console.log(`[bulkTab] reusing tab=${bulkTabId}, navigating to ${url.slice(0, 60)}…`);
-    await withTabRetry(() => chrome.tabs.update(bulkTabId, { url }), "tabs.update");
-    return bulkTabId;
-  }
-
-  // 첫 호출 — windows.create 에 url 을 함께 넘겨서 popup + 첫 탭을 한 번에. 분리된
-  // tabs.create 가 없어 raise 트리거가 발생할 여지가 가장 적은 형태.
-  console.log(`[bulkTab] creating bulk window with initial url=${url.slice(0, 60)}…`);
+  // 직전 노트북의 창/탭/디버거를 정리 (첫 호출이면 closeBulkWindow 가 no-op).
+  await closeBulkWindow();
+  console.log(`[bulkTab] creating fresh bulk window for url=${url.slice(0, 60)}…`);
   const win = await withTabRetry(
     () => chrome.windows.create({
       url,
@@ -1892,7 +1975,7 @@ async function openManagedTab(url, opts = {}) {
     if (finalUrl.includes("accounts.google.com") || finalUrl.includes("ServiceLogin")) {
       throw new Error("NotebookLM 에 로그인되어 있지 않습니다. 브라우저에서 먼저 로그인 후 재시도하세요.");
     }
-    if (!finalUrl.startsWith("https://notebooklm.google.com")) {
+    if (!isNotebookLMUrl(finalUrl)) {
       throw new Error(`NotebookLM 페이지로 이동되지 않음 (final=${finalUrl.slice(0, 80)}). 네트워크 / 로그인 상태 확인.`);
     }
     throw new Error("NotebookLM 페이지에서 content script 로딩 실패 (timeout). 페이지 새로고침 후 재시도.");
@@ -2040,7 +2123,7 @@ async function scanHomePageForNotebookUrls() {
   // 반환: [{url, modifiedHint}, ...] — modifiedHint 는 content.js 가 카드 DOM 의
   // 안정 시그널 (time[datetime] / [title] 절대 시간 / [aria-label] 숫자 패턴) 로 생성한
   // "구조적 지문". 노트북 변경 시 hint 도 변경 → per-notebook 캐시 무효화 키.
-  const tabId = await openManagedTab("https://notebooklm.google.com/");
+  const tabId = await openManagedTab(NLM_HOME_URL);
   try {
     // scan:list 는 content script 가 카드 출현을 최대 15s 기다린 뒤 응답한다(§26). 그
     // 사이 NotebookLM SPA 가 redirect/재렌더하면 content script context 가 파괴돼 채널이
@@ -2073,9 +2156,19 @@ async function scanHomePageForNotebookUrls() {
   }
 }
 
+// 빈 노트북 (음성개요 0개) 조기 판정 가드. cover.dateAttr 가 채워졌다 = SPA 가 커버
+// 헤더까지 렌더를 마쳤다는 신호인데, Studio 패널(.artifact-item-button)은 커버보다
+// 늦게 붙는 race(§1)가 있어 단발 "카드 0개" 응답만으론 빈 노트북 확정 불가. 그래서
+// 시간 하한(MIN_MS) + 연속 확인 횟수(CONFIRMS) 이중 가드를 걸고, 둘 다 충족해야
+// NOTEBOOK_CARDS_TIMEOUT(12s)을 다 기다리지 않고 조기 반환한다. 음성개요 없는
+// 노트북이 많은 계정일수록 scan:all 벽시계 시간 절감 폭이 큼 (~7s/노트북).
+const EMPTY_SCAN_MIN_MS = 5000;
+const EMPTY_SCAN_CONFIRMS = 3;
+
 async function waitForAudioCards(tabId, timeoutMs) {
   const start = Date.now();
   let lastResult = null;
+  let emptyStreak = 0;
   while (Date.now() - start < timeoutMs) {
     try {
       const r = await sendMessageWithTimeout(tabId, { type: "scan" }, 5000);
@@ -2083,8 +2176,19 @@ async function waitForAudioCards(tabId, timeoutMs) {
         lastResult = r;
         const audios = r.audios || [];
         if (audios.length > 0) {
+          emptyStreak = 0;
           // 첫 카드라도 placeholder 가 아니면 OK 라고 본다.
           if (audios.some((a) => !a.isPlaceholder)) return r;
+        } else if (r.cover?.dateAttr) {
+          // 커버는 렌더됐는데 카드 0개 — 연속 확인 + 시간 하한을 모두 넘겨야
+          // "진짜 빈 노트북" 으로 조기 종료. 카드가 하나라도 뜨면 streak 리셋.
+          emptyStreak++;
+          if (emptyStreak >= EMPTY_SCAN_CONFIRMS && Date.now() - start >= EMPTY_SCAN_MIN_MS) {
+            return r;
+          }
+        } else {
+          // 커버조차 아직 — 페이지 초기 렌더 중. 빈 판정 카운트에 안 넣음.
+          emptyStreak = 0;
         }
       }
     } catch {}
@@ -2112,10 +2216,15 @@ const SCAN_CACHE_TTL_MS = 30 * 60 * 1000;
 
 // (a) 노트북 단위 캐시 TTL. 같은 url 의 modifiedHint 가 변하지 않았고 이 시간 안에
 // 한 번 스캔된 적 있으면 탭 열기 자체를 스킵. (c) 가 만료된 뒤에도 노트북별로는 더 길게
-// 유효 — 사용자가 어제 받은 노트북은 오늘 다시 안 열어도 됨. modifiedHint 가 정확히
-// 동작하면 4h 무관하게 새 음성개요 추가 시 hint 변경 → 자동 풀 스캔. hint 추출 실패
-// (selector 못 찾음) 면 hint=null 이라 캐시 자체 동작 안 함 → 매번 풀 스캔 (안전).
-const PER_NOTEBOOK_TTL_MS = 4 * 60 * 60 * 1000;
+// 유효 — 사용자가 어제 받은 노트북은 오늘 다시 안 열어도 됨. 캐시 재사용의 1차 판정은
+// modifiedHint 일치 (새 음성개요 추가/이름 변경/소스 추가 시 hint 변경 → 자동 풀 스캔)
+// 이고 TTL 은 hint 가 놓치는 변경에 대비한 안전망일 뿐이라, 4h → 24h 로 연장해도
+// 정확도 손실은 "hint 는 안 변했는데 내용이 변한" 희귀 케이스가 하루 안에 잡히느냐
+// 정도. 대신 하루 1회 스캔 워크플로에서 변동 없는 노트북의 탭 열기가 전부 스킵됨.
+// hint 추출 실패 (selector 못 찾음) 면 hint=null 이라 캐시 자체 동작 안 함 → 매번
+// 풀 스캔 (안전). lastScanResult 는 storage.local 에도 저장되므로 (persistLastScanResult)
+// 브라우저 재시작을 넘어서도 이 TTL 창 안에서 유효.
+const PER_NOTEBOOK_TTL_MS = 24 * 60 * 60 * 1000;
 
 async function runScanAll(opts = {}) {
   // (c) Recent-scan auto-reuse — TTL 안의 캐시가 있으면 풀 스캔 단락. 사용자가
@@ -2190,90 +2299,131 @@ async function runScanAll(opts = {}) {
   const nowMs = Date.now();
   let cacheHits = 0;
 
-  const notebooks = [];
-  let cardCount = 0;
+  // (b) 동시 스캔 워커 수. 캐시 미스 난 노트북 탭을 2개까지 병렬로 열어 벽시계
+  // 시간을 절반 근처로. 3+ 는 빠른 연속 tabs.create 가 transient tab error
+  // (TRANSIENT_TAB_ERROR_RE) 빈도를 올려 withTabRetry backoff 로 이득을 반납.
+  // transient error 가 한 번이라도 나면 degraded 로 보조 워커를 내려 순차 모드로
+  // 자동 강등 — 탭 API 가 예민한 환경 (탭바 드래그, 다른 탭 조작 익스텐션) 에서 안전.
+  const SCAN_CONCURRENCY = 2;
+
+  // homeEntries 순서 보존용 — 워커 완료 순서와 무관하게 인덱스 슬롯에 기록.
+  const results = new Array(homeEntries.length);
   // 같은 transient tab error 가 연속으로 발생하면 더 이상 retry 가 의미 없음 —
-  // 일정 횟수 넘으면 abort 해서 사용자에게 명확한 안내.
+  // 일정 횟수 넘으면 abort 해서 사용자에게 명확한 안내. (병렬에선 워커 합산 "연속"
+  // — 어느 워커든 성공이 하나 끼면 리셋.)
   const MAX_CONSEC_TAB_ERRORS = 5;
   let consecTabErrors = 0;
-  for (let i = 0; i < homeEntries.length; i++) {
-    if (cancelRequested) {
-      await setTaskState({
-        status: "failed", phase: "cancelled",
-        message: `사용자 중단 — 노트북 ${i}/${homeEntries.length} 까지 완료`,
-        endedAt: Date.now(),
-      });
-      return { notebooks };
-    }
-    const entry = homeEntries[i];
-    const prev = cachedByUrl.get(entry.url);
-    const canReuse = !opts.force
-      && prev
-      && entry.modifiedHint != null
-      && prev.modifiedHint === entry.modifiedHint
-      && typeof prev.scannedAt === "number"
-      && (nowMs - prev.scannedAt) < PER_NOTEBOOK_TTL_MS
-      && Array.isArray(prev.audios);
-    if (canReuse) {
-      notebooks.push({
-        url: entry.url,
-        cover: prev.cover || { title: "", dateAttr: "" },
-        audios: prev.audios,
-        modifiedHint: entry.modifiedHint,
-        scannedAt: prev.scannedAt,
-        cacheReused: true,
-      });
-      cardCount += (prev.audios || []).length;
-      cacheHits++;
-      await setTaskState({
-        phase: "scan", done: i + 1,
-        message: `노트북 ${i + 1}/${homeEntries.length} 캐시 재사용`,
-      });
-      // breather 도 줄임 — 탭 안 여니까 transient lock 위험 없음.
-      continue;
-    }
-    await setTaskState({
-      phase: "scan", done: i,
-      message: `노트북 ${i + 1}/${homeEntries.length} 스캔 중…`,
-    });
-    emitEvent("scan:all:progress", {
-      phase: "scan", done: i, total: homeEntries.length,
-      message: `노트북 ${i + 1}/${homeEntries.length} 스캔 중…`,
-    });
-    try {
-      const r = await scanOneNotebook(entry.url);
-      // 캐시 키 (modifiedHint, scannedAt) 함께 저장 — 다음 scan:all 에서 재사용 가능하게.
-      notebooks.push({
-        ...r,
-        modifiedHint: entry.modifiedHint || null,
-        scannedAt: nowMs,
-      });
-      cardCount += (r.audios || []).length;
-      consecTabErrors = 0;
-    } catch (e) {
-      console.warn(`[scan:all] ${entry.url} 실패:`, e.message);
-      notebooks.push({
-        url: entry.url, cover: { title: "" }, audios: [],
-        modifiedHint: entry.modifiedHint || null,
-        scannedAt: nowMs,
-        error: e.message,
-      });
-      await pushTaskError({ url: entry.url, message: e.message });
-      if (TRANSIENT_TAB_ERROR_RE.test(e.message)) {
-        consecTabErrors++;
-        if (consecTabErrors >= MAX_CONSEC_TAB_ERRORS) {
-          throw new Error(
-            `Chrome 탭 API 잠김 (${consecTabErrors}회 연속). ` +
-            `탭바 드래그를 해제하시거나, 다른 탭 조작 중인 익스텐션을 잠시 비활성화한 뒤 재시도하세요. ` +
-            `이미 스캔된 ${notebooks.length - consecTabErrors}개 노트북은 결과에 포함됩니다.`,
-          );
-        }
-      } else {
-        consecTabErrors = 0;
+  let doneCount = 0;
+  let nextIdx = 0;       // 워커 공유 작업 큐 커서 (SW 는 단일 스레드라 증가 race 없음)
+  let degraded = false;  // transient tab error 발생 → 보조 워커 종료, 순차 강등
+  let abortErr = null;   // MAX_CONSEC_TAB_ERRORS 도달 → 모든 워커 중단 후 throw
+
+  async function scanWorker(workerId) {
+    // 보조 워커는 시작을 살짝 늦춰 tabs.create 시점을 어긋나게 — 동시 create 가
+    // transient lock 의 대표 원인이라 겹침 자체를 줄인다.
+    if (workerId > 0) await sleep(400 * workerId);
+    while (true) {
+      if (cancelRequested || abortErr) return;
+      if (degraded && workerId > 0) return;
+      const i = nextIdx++;
+      if (i >= homeEntries.length) return;
+      const entry = homeEntries[i];
+      const prev = cachedByUrl.get(entry.url);
+      const canReuse = !opts.force
+        && prev
+        && entry.modifiedHint != null
+        && prev.modifiedHint === entry.modifiedHint
+        && typeof prev.scannedAt === "number"
+        && (nowMs - prev.scannedAt) < PER_NOTEBOOK_TTL_MS
+        && Array.isArray(prev.audios);
+      if (canReuse) {
+        results[i] = {
+          url: entry.url,
+          cover: prev.cover || { title: "", dateAttr: "" },
+          audios: prev.audios,
+          modifiedHint: entry.modifiedHint,
+          scannedAt: prev.scannedAt,
+          cacheReused: true,
+        };
+        cacheHits++;
+        doneCount++;
+        await setTaskState({
+          phase: "scan", done: doneCount,
+          message: `노트북 ${doneCount}/${homeEntries.length} — 캐시 재사용`,
+        });
+        // breather 없이 바로 다음 — 탭 안 여니까 transient lock 위험 없음.
+        continue;
       }
+      await setTaskState({
+        phase: "scan", done: doneCount,
+        message: `노트북 ${i + 1}/${homeEntries.length} 스캔 중…`,
+      });
+      emitEvent("scan:all:progress", {
+        phase: "scan", done: doneCount, total: homeEntries.length,
+        message: `노트북 ${i + 1}/${homeEntries.length} 스캔 중…`,
+      });
+      try {
+        const r = await scanOneNotebook(entry.url);
+        // 캐시 키 (modifiedHint, scannedAt) 함께 저장 — 다음 scan:all 에서 재사용 가능하게.
+        results[i] = {
+          ...r,
+          modifiedHint: entry.modifiedHint || null,
+          scannedAt: nowMs,
+        };
+        consecTabErrors = 0;
+      } catch (e) {
+        console.warn(`[scan:all] ${entry.url} 실패:`, e.message);
+        results[i] = {
+          url: entry.url, cover: { title: "" }, audios: [],
+          modifiedHint: entry.modifiedHint || null,
+          scannedAt: nowMs,
+          error: e.message,
+        };
+        await pushTaskError({ url: entry.url, message: e.message });
+        if (TRANSIENT_TAB_ERROR_RE.test(e.message)) {
+          if (!degraded) {
+            degraded = true;
+            console.log("[scan:all] transient tab error → 동시성 1로 강등 (보조 워커 종료)");
+          }
+          consecTabErrors++;
+          if (consecTabErrors >= MAX_CONSEC_TAB_ERRORS) {
+            abortErr = new Error(
+              `Chrome 탭 API 잠김 (${consecTabErrors}회 연속). ` +
+              `탭바 드래그를 해제하시거나, 다른 탭 조작 중인 익스텐션을 잠시 비활성화한 뒤 재시도하세요.`,
+            );
+            return;
+          }
+        } else {
+          consecTabErrors = 0;
+        }
+      }
+      doneCount++;
+      // 다음 탭 생성 전 짧은 breather — 빠른 연속 create/close 가 transient lock 의 원인.
+      await sleep(200);
     }
-    // 다음 탭 생성 전 짧은 breather — 빠른 연속 create/close 가 transient lock 의 원인.
-    await sleep(200);
+  }
+
+  await Promise.all(
+    Array.from(
+      { length: Math.max(1, Math.min(SCAN_CONCURRENCY, homeEntries.length)) },
+      (_, w) => scanWorker(w),
+    ),
+  );
+
+  // cancel/abort 시점에 아직 안 돈 인덱스의 빈 슬롯 제거 — homeEntries 순서는 유지.
+  const notebooks = results.filter(Boolean);
+  const cardCount = notebooks.reduce((s, nb) => s + (nb.audios?.length || 0), 0);
+
+  // abort/cancel 은 원래 의미 유지 — 부분 결과를 lastScanResult 로 persist 하지
+  // 않는다 (부분 목록이 (c) whole-scan 캐시로 재사용되면 30분간 노트북이 누락됨).
+  if (abortErr) throw abortErr;
+  if (cancelRequested) {
+    await setTaskState({
+      status: "failed", phase: "cancelled",
+      message: `사용자 중단 — 노트북 ${notebooks.length}/${homeEntries.length} 까지 완료`,
+      endedAt: Date.now(),
+    });
+    return { notebooks };
   }
 
   if (cacheHits > 0) {

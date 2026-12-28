@@ -54,7 +54,9 @@ function setStatus(text, kind = "") {
 
 async function activeNotebookTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.url?.startsWith("https://notebooklm.google.com/notebook/")) {
+  // NotebookLM 은 2026-08 "Gemini Notebook" 리브랜딩으로 notebook.google.com 도메인으로
+  // 이동 (구 notebooklm.google.com 은 redirect). 두 호스트 모두 허용 (§33).
+  if (!/^https:\/\/(notebook|notebooklm)\.google\.com\/notebook\//.test(tab?.url || "")) {
     return null;
   }
   return tab;

@@ -109,7 +109,7 @@
 
 <h3>3-1. Einzelne Karte herunterladen</h3>
 <ol>
-  <li>Öffne in NotebookLM eine Notebook-Seite mit Audio-Übersicht (<code>https://notebooklm.google.com/notebook/&lt;id&gt;</code>).</li>
+  <li>Öffne in NotebookLM eine Notebook-Seite mit Audio-Übersicht (<code>https://notebook.google.com/notebook/&lt;id&gt;</code> — die alte Adresse <code>notebooklm.google.com</code> leitet dorthin weiter).</li>
   <li><strong>Drücke einmal F5</strong> auf dieser Seite, damit das Content-Script injiziert wird (nötig nach Erweiterungs-Installation/Neuladen).</li>
   <li>Erweiterungssymbol in der Symbolleiste klicken → <strong>[Aktuelles Notebook scannen]</strong>.</li>
   <li>Notebook-Titel / Erstellungsdatum + Liste der Audio-Übersichten erscheint.</li>
@@ -133,15 +133,15 @@
 <p><strong>Scan-Phase</strong> (Hintergrund-Tabs im Hauptfenster):</p>
 <ol>
   <li>Öffnet die NotebookLM-Startseite (<code>/</code>) und sammelt alle Notebook-URLs.</li>
-  <li>Öffnet jedes Notebook nacheinander und sammelt die Audio-Karten (5–10 s pro Notebook).</li>
-  <li>Schließt den Tab und macht weiter. 200 Notebooks ≈ 10–15 Minuten.</li>
+  <li>Öffnet bis zu zwei Notebooks gleichzeitig und sammelt die Audio-Karten (nach einem Tab-Fehler automatisch einzeln nacheinander). Notebooks, die in den letzten 24 Stunden gescannt wurden und unverändert sind, werden nicht geöffnet; das vorherige Ergebnis wird übernommen.</li>
+  <li>Schließt den Tab und macht weiter. Bei vielen Notebooks kann der erste vollständige Scan mehrere Minuten oder länger dauern; spätere Scans öffnen nur geänderte Notebooks und sind deutlich schneller.</li>
   <li>Die nach Notebook gruppierte Kartenliste erscheint im Popup. Das Ergebnis wird 30 Minuten lang zwischengespeichert — Popup schließen und wieder öffnen erfordert keinen erneuten Scan.</li>
   <li>Wähle per Checkbox aus, was geladen werden soll (bereits gepushte Karten sind abgewählt) → <strong>[Auswahl herunterladen]</strong>.</li>
 </ol>
 
 <p><strong>Download-Phase</strong> (eigenes Popup-Fenster):</p>
 <ol>
-  <li>Die Erweiterung öffnet ein kleines Popup-Fenster über <code>chrome.windows.create({type:"popup", focused:false})</code>. Ab v0.4.42 wird es am linken Bildschirmrand positioniert (<code>left:-399, top:0</code>) — größtenteils außerhalb des Bildschirms, erfüllt aber Chromes „≥50 % der Fensterfläche müssen sichtbar sein"-Regel und behält <code>visibilityState='visible'</code>. <code>focused:false</code> stellt sicher, dass das Hauptfenster den Fokus behält. NotebookLMs Download-Trigger verlangt sowohl <code>visibilityState='visible'</code> als auch eine echte User-Geste — ein Background-Tab im <code>active:false</code>-Zustand löst keinen Download aus.</li>
+  <li>Die Erweiterung öffnet ein kleines Popup-Fenster über <code>chrome.windows.create({type:"popup", focused:false})</code>. Es wird am linken Bildschirmrand positioniert (<code>left:-620, top:0</code>, 1280×600) — größtenteils außerhalb des Bildschirms, erfüllt aber Chromes „≥50 % der Fensterfläche müssen sichtbar sein"-Regel und behält <code>visibilityState='visible'</code>. Die Breite 1280 ist nötig, weil NotebookLMs responsives Layout bei schmalen Fenstern das Audio-Übersichts-Panel (Studio) einklappt und dann gar keine Karten rendert (v0.4.54). Seit v0.4.55 wird <strong>für jedes Notebook ein neues Fenster geöffnet</strong> — ein wiederverwendeter Tab landet hinter dem Hauptfenster, wird <code>visibilityState='hidden'</code>, und NotebookLM verweigert dann den Download. <code>focused:false</code> stellt sicher, dass das Hauptfenster den Fokus behält. NotebookLMs Download-Trigger verlangt sowohl <code>visibilityState='visible'</code> als auch eine echte User-Geste — ein Background-Tab im <code>active:false</code>-Zustand löst keinen Download aus.</li>
   <li>Innerhalb dieses Popups öffnet die Erweiterung jedes Notebook nacheinander und klickt das ⋮ → "Herunterladen"-Menü mittels <code>chrome.debugger</code> + <code>Input.dispatchMouseEvent</code> — auf C++-Browserebene wird ein <em>echter Nutzer-Klick</em> synthetisiert, sodass NotebookLM <code>isTrusted=true</code> sieht.</li>
   <li>Pro Karte: NotebookLM startet das Audio-Streaming → der SW holt dieselbe URL erneut → ist es <code>m4a/mp4</code>, transcodiert das Offscreen-Dokument zu mp3 (64k Mono) → Push zu GitHub.</li>
   <li>Das Popup-Fenster schließt sich automatisch, sobald alle Karten fertig sind.</li>
@@ -186,7 +186,7 @@
 <p>Ohne laufende Aufgabe ist das Panel ausgeblendet, sodass das Formular die volle Fläche bekommt.</p>
 
 <h3>3-6. Letztes Scan-Ergebnis + [Neue laden]</h3>
-<p>Ein abgeschlossener Sweep wird 30 Minuten in <code>chrome.storage.session</code> behalten. Unterhalb des Formulars erscheint das <strong>„Letztes Scan-Ergebnis"</strong>-Panel:</p>
+<p>Das Ergebnis eines abgeschlossenen Sweeps bleibt im lokalen Browserspeicher erhalten (auch nach einem Browser-Neustart). Unterhalb des Formulars erscheint das <strong>„Letztes Scan-Ergebnis"</strong>-Panel:</p>
 <ul>
   <li>Zusammenfassung: <code>N Notebooks · N Karten · N neu</code> + wie lange der Scan zurückliegt.</li>
   <li><strong>[N neue laden]</strong> — Bündel-Download direkt auf der Verwaltungsseite starten (kein Popup nötig). Fortschritt erscheint im Monitor oben.</li>
@@ -264,7 +264,7 @@
 <p>Der <strong>[Bearbeiten ↗]</strong>-Button jeder Zeile öffnet das zugehörige NotebookLM-Notebook in einem <em>neuen Tab</em>. Audio-Übersichten-Titel und -Inhalt werden bei NotebookLM bearbeitet (Source of Truth) — dort korrigieren, dann hier die alte Karte [Löschen], und der nächste Sweep zieht sie mit dem neuen Titel neu.</p>
 
 <div class="warn">
-  <strong>Ist [Bearbeiten ↗] deaktiviert (grau)</strong>, fehlt ein aktuelles Scan-Ergebnis zur URL-Zuordnung. Einmal [Alle Notebooks scannen] aus dem Popup heraus aktualisiert das Mapping (30 Min. gültig).
+  <strong>Ist [Bearbeiten ↗] deaktiviert (grau)</strong>, wurde dieses Notebook auf diesem Gerät noch nie gescannt, daher ist seine URL unbekannt. Einmal [Alle Notebooks scannen] im Popup ausführen; die Notebook-URLs werden dann dauerhaft auf diesem Gerät gespeichert.
 </div>
 
 <h3>6-4. Löschen (einzeln / im Bündel)</h3>
@@ -295,7 +295,7 @@
 </div>
 
 <div class="tip">
-  <strong>Geräteübergreifende Synchronisation:</strong> Die Skip-Liste (<code>skippedShortIds</code>) liegt in <code>chrome.storage.sync</code> und synchronisiert sich automatisch über alle Geräte / Browser mit derselben Google-Anmeldung. Skip auf einem Gerät → der nächste Sweep auf allen anderen Geräten überspringt die Karte ebenfalls. (storage.sync-Limit ~100 KB ≈ 400 Einträge; bei Überlauf werden die ältesten verworfen.)
+  <strong>Geräteübergreifende Synchronisation:</strong> Die vollständige Skip-Liste liegt in <code>chrome.storage.local</code> auf diesem Gerät; nur die Kartenkennungen (<code>skippedShortIds</code>) laufen über <code>chrome.storage.sync</code> und synchronisieren sich automatisch über alle Geräte / Browser mit derselben Google-Anmeldung. Skip auf einem Gerät → der nächste Sweep auf allen anderen Geräten überspringt die Karte ebenfalls. (Sync-Limit: 8 KB pro Element ≈ 600 Einträge. Darüber hinaus fallen die ältesten nur aus der Synchronisation; auf dem Gerät, auf dem übersprungen wurde, bleiben alle erhalten.)
 </div>
 
 <h3>6-6. Feed-Reihenfolge bearbeiten</h3>
@@ -424,7 +424,7 @@
 
 <h3>„Chrome-Tabs-API gesperrt" oder „Tabs cannot be edited right now"</h3>
 <p>Während eines Sweeps fallen mehrere Notebooks in Folge mit derselben Meldung aus. Ursachen: tatsächlicher User-Drag, schnelle create/close-Folge, Konflikte mit Tab-Manager-Erweiterungen, Chrome-internes Rate-Limit.</p>
-<p>Die Erweiterung wiederholt automatisch bis zu 5×, mit Backoff (500 ms → 8 s). Nach 5 Fehlern in Folge bricht der Sweep ab — die Teilergebnisse bleiben erhalten und sind via [Neue laden] nutzbar. Siehe <a href="../../IMPLEMENTATION_NOTES.md" target="_blank">IMPLEMENTATION_NOTES.md §5</a>.</p>
+<p>Die Erweiterung wiederholt automatisch bis zu 5×, mit Backoff (500 ms → 8 s). Nach 5 Fehlern in Folge bricht der Sweep ab — Teilergebnisse eines abgebrochenen Scans werden nicht gespeichert (damit keine Notebooks fehlen), bitte erneut scannen. Siehe <a href="../../IMPLEMENTATION_NOTES.md" target="_blank">IMPLEMENTATION_NOTES.md §5</a>.</p>
 <p>Workarounds: (a) erneut versuchen, ohne den Tab-Strip zu berühren, (b) andere Tab-Manager-Erweiterungen (OneTab, Tab-Grouping etc.) kurz deaktivieren, (c) etwas warten und neu starten.</p>
 
 <h3>Download lief, aber im GitHub ist nichts</h3>
@@ -460,7 +460,7 @@
   <tr><td><code>alarms</code></td><td>Service Worker während langer Bündel-Aufgaben (5 min – 2 h+) alle 30 s aufwecken, damit er nicht im Idle terminiert. Alarm wird beim Aufgaben-Ende automatisch gelöscht.</td></tr>
   <tr><td><code>debugger</code></td><td>Klick auf NotebookLMs ⋮ → „Herunterladen" via <code>Input.dispatchMouseEvent</code> beim Bündel-Download synthetisieren. NotebookLMs isTrusted=true / User-Activation-Gate weist programmatisches .click() ab, deshalb erforderlich. Während des Attaches erscheint im Notebook-Tab des Popup-Fensters ein gelbes „Debugging"-Banner (Chrome-Standard); detaches automatisch beim Aufgaben-Ende. Einzelne Popup-Downloads tragen User-Activation durch die Aufruf-Kette und brauchen keinen debugger.</td></tr>
   <tr><td><code>offscreen</code></td><td>Client-side m4a/mp4 → mp3 Transcode. Im SW-Umfeld fehlt <code>AudioContext</code>, daher übernimmt das Offscreen-Dokument Decode + lamejs-Encode. Aktiv nur während eines Pushs, danach geschlossen.</td></tr>
-  <tr><td><code>host_permissions: notebooklm.google.com</code></td><td>Karten-Metadaten aus dem NotebookLM-Page-DOM lesen.</td></tr>
+  <tr><td><code>host_permissions: notebook.google.com</code>, <code>notebooklm.google.com</code></td><td>Karten-Metadaten aus dem NotebookLM-Page-DOM lesen. Seit dem Domain-Umzug im August 2026 (<code>notebooklm</code> → <code>notebook</code>) sind beide Hosts eingetragen.</td></tr>
   <tr><td><code>host_permissions: *.googleusercontent.com, *.usercontent.google.com, accounts.google.com, lh3.google.com</code></td><td>Audio-CDN- / Auth-Redirect-Kette passieren (Details: IMPLEMENTATION_NOTES §2).</td></tr>
   <tr><td><code>host_permissions: api.github.com</code></td><td>Audio / RSS in dein Repo pushen.</td></tr>
 </table>
@@ -472,6 +472,34 @@
 <h2 id="changelog">12. Versionsverlauf (Zusammenfassung)</h2>
 
 <p style="font-size: 12px; color: #666;">Nur die großen Themen. Details pro Version siehe <a href="changelog-de.html"><strong>Vollständiger Verlauf ↗</strong></a>. Vollständige Commit-Historie auf <a href="https://github.com/kiuk104/notebooklm-podcast-extension/commits/main" target="_blank">GitHub</a>.</p>
+
+<h3>Domain-Umzug + schnellere Scans <span style="font-weight:normal; color:#666;">(v0.4.56 ~ v0.4.58, 2026-08-18 ~ 09-18)</span></h3>
+<ul>
+  <li>Behoben: Alle Downloads scheiterten mit <strong>„⋮-Schaltfläche nicht gefunden“</strong>, obwohl der Scan funktionierte — Anpassung an den geänderten Aufbau der ⋮-Schaltfläche in NotebookLM (v0.4.58).</li>
+  <li>Behoben: <strong>Sämtliche Funktionen standen still</strong>, nachdem NotebookLM auf <code>notebook.google.com</code> umgezogen war (Rebranding zu „Gemini Notebook“) — die neue Domain steht jetzt in Berechtigungen und Content-Script, URL-Prüfungen akzeptieren beide Hosts.</li>
+  <li>„Alle Notebooks scannen“ läuft parallel — zwei Cache-Miss-Notebooks gleichzeitig (bei jedem Tab-Fehler automatischer Rückfall auf sequenziell).</li>
+  <li>Notebooks ohne Audio-Übersichten werden früh übersprungen statt volle 12 s abzuwarten (bis zu ~7 s pro Notebook gespart).</li>
+  <li>Notebook-spezifischer Änderungs-Cache 4 h → 24 h und übersteht einen Browser-Neustart — unveränderte Notebooks werden gar nicht mehr in einem Tab geöffnet.</li>
+</ul>
+
+<h3>Massen-Download: Zuverlässigkeit überarbeitet <span style="font-weight:normal; color:#666;">(v0.4.54 ~ v0.4.55, 2026-06-20 ~ 07-12)</span></h3>
+<ul>
+  <li>Breiteres Download-Fenster (1280) — bei schmalen Fenstern klappte NotebookLM das Audio-Übersichts-Panel ein, wodurch <strong>jede Karte mit „Karte nicht gefunden“</strong> scheiterte.</li>
+  <li>Behoben: Nur die erste Karte war erfolgreich, alle weiteren liefen in einen Timeout (Wartepunkt entfernt, der am Neuzeichnen hing — das in verdeckten Fenstern stoppt).</li>
+  <li>Pro Notebook ein neues Download-Fenster — ein wiederverwendeter Tab wurde verdeckt und seine Downloads abgelehnt (die Einzel-Tab-Wiederverwendung aus v0.4.45 entfällt). Der Fokus wird weiterhin nie entrissen.</li>
+  <li>Behoben: „0 erfolgreich / N fehlgeschlagen“, obwohl die Episoden bei GitHub ankamen — eigene Startwartezeit + automatische Korrektur später Erfolge.</li>
+  <li>Behoben: Frisch erstellte Audio-Übersichten scheiterten und wurden automatisch übersprungen (14 s Kartenwartezeit + Datum bei automatischen Skips).</li>
+  <li>Schaltfläche [Skip aufheben] im Popup / stabile Reihenfolge von Episoden desselben Tages (sekundengenaues pubDate) / Absicherung gegen „Alle Notebooks scannen“ mit 0 Ergebnissen.</li>
+  <li>„Lokalen Download nach erfolgreichem Push löschen“ wird jetzt dauerhaft vorgemerkt — die Datei wird beim Abschluss des Downloads auch dann gelöscht, wenn die Erweiterung zwischenzeitlich schlief.</li>
+</ul>
+
+<h3>Genauigkeit von Scan &amp; Skip <span style="font-weight:normal; color:#666;">(v0.4.48 ~ v0.4.51, 2026-06-15 ~ 06-17)</span></h3>
+<ul>
+  <li>Googles „empfohlene Notebooks“ werden vom Scan ausgeschlossen — nur die eigenen „letzten Notebooks“ werden verarbeitet.</li>
+  <li>Automatische Reparatur, wenn eine Episode bei GitHub ankam, aber nicht in den RSS-Feed gelangte (Wiederholung + Feed-Prüfung bei Aufgabenende und Start).</li>
+  <li>Die Skip-Liste liegt jetzt im unbegrenzten lokalen Speicher — zuvor wurde sie bei ca. 40 Einträgen abgeschnitten, wodurch übersprungene Karten wieder auftauchten.</li>
+  <li>Die Popup-Scanliste zeigt übersprungene Karten als „⊘ übersprungen“ und nimmt sie aus der „neu“-Zählung heraus / Listen nach Erstelldatum sortiert.</li>
+</ul>
 
 <h3>Überspring-Stabilisierung + Komfort <span style="font-weight:normal; color:#666;">(v0.4.45 ~ v0.4.47, 2026-05-21 ~ 06-04)</span></h3>
 <ul>

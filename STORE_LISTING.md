@@ -187,9 +187,9 @@ NotebookLM's audio download flow gates on isTrusted=true / userActivation, which
 Used to host an offscreen document that runs the m4a/mp4 → mp3 64 kbps mono transcoder (lamejs + AudioContext.decodeAudioData). GitHub's Contents API has a ~37 MiB practical limit and the Git Data API a ~40 MiB blob limit; large NotebookLM audio overviews routinely exceed this. The offscreen document fetches the audio, decodes/encodes it, and returns a smaller mp3 blob to the service worker for upload. AUDIO_PLAYBACK is required as one of the reasons so the document survives past the 30-second brief-lifetime cutoff for large files.
 ```
 
-### 3-5. Host permission: `https://notebooklm.google.com/*`
+### 3-5. Host permission: `https://notebook.google.com/*` and `https://notebooklm.google.com/*`
 ```
-The content script reads audio overview metadata from notebook page DOM: card titles (.artifact-title), artifact UUIDs (artifact-labels-{uuid} span IDs), the notebook cover title (.cover-title), and the cover date (.cover-subtitle-date title attribute). It also clicks the .artifact-more-button → "Download" menu item to trigger Chrome's download. The content script also runs on the NotebookLM home page (notebooklm.google.com/) where it collects notebook URLs (a[href*="/notebook/"]) for the optional all-notebook sweep feature. No data is read from any other domain.
+The content script reads audio overview metadata from notebook page DOM: card titles (.artifact-title), artifact UUIDs (artifact-labels-{uuid} span IDs), the notebook cover title (.cover-title), and the cover date (.cover-subtitle-date title attribute). It also clicks the card's ⋮ (more options) button → "Download" menu item to trigger Chrome's download. NotebookLM moved to notebook.google.com in August 2026 (the old notebooklm.google.com redirects there); both hosts are declared so the extension works before and after the redirect. The content script also runs on the NotebookLM home page (notebook.google.com/) where it collects notebook URLs (a[href*="/notebook/"]) for the optional all-notebook sweep feature. No data is read from any other domain.
 ```
 
 ### 3-6. Host permission: `https://*.googleusercontent.com/*`, `https://*.usercontent.google.com/*`, `https://accounts.google.com/*`, `https://lh3.google.com/*`

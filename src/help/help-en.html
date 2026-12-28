@@ -109,7 +109,7 @@
 
 <h3>3-1. Single card (one at a time)</h3>
 <ol>
-  <li>Open a NotebookLM notebook page that has an audio overview (<code>https://notebooklm.google.com/notebook/&lt;id&gt;</code>).</li>
+  <li>Open a NotebookLM notebook page that has an audio overview (<code>https://notebook.google.com/notebook/&lt;id&gt;</code> — the old <code>notebooklm.google.com</code> redirects there).</li>
   <li><strong>Press F5 once</strong> on that page so the content script gets injected (needed right after install or extension reload).</li>
   <li>Click the extension icon in the toolbar → <strong>[Scan current notebook]</strong>.</li>
   <li>The notebook title / creation date + audio overview list appears.</li>
@@ -133,15 +133,15 @@
 <p><strong>Scan stage</strong> (uses background tabs in the main window):</p>
 <ol>
   <li>Opens NotebookLM home (<code>/</code>) and collects all notebook URLs.</li>
-  <li>Opens each notebook page in turn and collects audio overview cards (5–10s per notebook).</li>
-  <li>Closes the tab and moves on. 200 notebooks ≈ 10–15 minutes.</li>
+  <li>Opens up to two notebook pages at a time and collects audio overview cards (falls back to one at a time after a tab error). Notebooks scanned within the last 24 hours that have not changed are not opened; the previous result is reused.</li>
+  <li>Closes the tab and moves on. With many notebooks the first full scan can take several minutes or more; later scans only open changed notebooks and are much faster.</li>
   <li>The grouped card list appears in the popup. The result is cached for 30 minutes — you can close the popup and reopen it without rescanning.</li>
   <li>Use checkboxes to pick what to download (already-pushed cards are unchecked by default) → <strong>[Download selected]</strong>.</li>
 </ol>
 
 <p><strong>Download stage</strong> (uses a dedicated popup window):</p>
 <ol>
-  <li>The extension opens a small popup window via <code>chrome.windows.create({type:"popup", focused:false})</code>. Since v0.4.42, the window is created at the left screen edge (<code>left:-399, top:0</code>) — mostly off-screen but satisfying Chrome's "≥50% of window area must be within the visible screen" rule while keeping <code>visibilityState='visible'</code>. <code>focused:false</code> ensures the main window keeps focus. NotebookLM's download trigger requires both <code>visibilityState='visible'</code> and a real user input gesture — a background tab in <code>active:false</code> state will not fire downloads.</li>
+  <li>The extension opens a small popup window via <code>chrome.windows.create({type:"popup", focused:false})</code>. The window is created at the left screen edge (<code>left:-620, top:0</code>, 1280×600) — mostly off-screen but satisfying Chrome's "≥50% of window area must be within the visible screen" rule while keeping <code>visibilityState='visible'</code>. The 1280 width is required because NotebookLM's responsive layout collapses the audio overview (Studio) panel on narrow windows, rendering no cards at all (v0.4.54). Since v0.4.55 <strong>a fresh window is opened for every notebook</strong> — a reused tab ends up behind the main window, turns <code>visibilityState='hidden'</code>, and NotebookLM then refuses to start the download. <code>focused:false</code> ensures the main window keeps focus. NotebookLM's download trigger requires both <code>visibilityState='visible'</code> and a real user input gesture — a background tab in <code>active:false</code> state will not fire downloads.</li>
   <li>Inside that popup, the extension opens each notebook tab in turn and clicks the ⋮ → "Download" menu using <code>chrome.debugger</code>'s <code>Input.dispatchMouseEvent</code> — synthesizing a <em>genuine user click</em> at the C++ browser level so NotebookLM sees <code>isTrusted=true</code>.</li>
   <li>For each card: NotebookLM starts streaming the audio → the SW re-fetches the same URL → if it's <code>m4a/mp4</code>, the offscreen document transcodes to mp3 (64k mono) → push to GitHub.</li>
   <li>The popup window closes automatically once all cards are done.</li>
@@ -186,7 +186,7 @@
 <p>The panel auto-hides when there is no task, so the form takes the full screen during normal use.</p>
 
 <h3>3-6. Last-scan result panel + [Pull new]</h3>
-<p>Once an all-notebook sweep completes, its result is kept in <code>chrome.storage.session</code> for 30 minutes. The <strong>"Last scan result"</strong> panel appears below the form on the admin page:</p>
+<p>Once an all-notebook sweep completes, its result is kept in local browser storage (it survives a browser restart). The <strong>"Last scan result"</strong> panel appears below the form on the admin page:</p>
 <ul>
   <li>Summary: <code>N notebooks · N cards · N new</code> + how long ago the scan ran.</li>
   <li><strong>[Pull N new]</strong> button — start the bulk download from the admin page without reopening the popup. Progress goes to the panel above.</li>
@@ -264,7 +264,7 @@
 <p>Each row's <strong>[Edit ↗]</strong> button opens the corresponding NotebookLM notebook in a <em>new tab</em>. Audio overview titles and content are edited at NotebookLM (the source of truth) — fix them there, then [Delete] the old card here, and the next sweep will re-pull it with the new title.</p>
 
 <div class="warn">
-  <strong>If [Edit ↗] is disabled (gray)</strong>, there's no recent scan result to match the notebook URL. Run [Scan all notebooks] from the popup once to refresh the mapping (kept for 30 minutes).
+  <strong>If [Edit ↗] is disabled (gray)</strong>, that notebook has never been scanned on this device, so its URL is unknown. Run [Scan all notebooks] from the popup once; the notebook URLs are then stored on this device and stay available.
 </div>
 
 <h3>6-4. Delete (single / bulk)</h3>
@@ -295,7 +295,7 @@
 </div>
 
 <div class="tip">
-  <strong>Multi-device sync:</strong> The skip list (<code>skippedShortIds</code>) is stored in <code>chrome.storage.sync</code> and auto-syncs to every device / browser signed in with the same Google account. Skip a card on one device → the next sweep on every other device automatically skips it too. (storage.sync limit is ~100KB ≈ 400 entries; the oldest are trimmed if exceeded.)
+  <strong>Multi-device sync:</strong> The full skip list is stored in <code>chrome.storage.local</code> on this device; only the card identifiers (<code>skippedShortIds</code>) go through <code>chrome.storage.sync</code> and auto-sync to every device / browser signed in with the same Google account. Skip a card on one device → the next sweep on every other device automatically skips it too. (The sync limit is 8KB per item ≈ 600 entries. Beyond that, the oldest drop out of sync only; the device where you skipped them keeps them all.)
 </div>
 
 <h3>6-6. Feed order editing</h3>
@@ -424,7 +424,7 @@
 
 <h3>"Chrome tabs API locked" or "Tabs cannot be edited right now"</h3>
 <p>Multiple notebooks failing in a row with the same message during an all-notebook sweep. Causes include: actual user dragging, rapid create/close churn, conflicts with other tab-management extensions, or Chrome's internal rate limit.</p>
-<p>The extension auto-retries up to 5 times with backoff (500ms → 8s). On 5 consecutive failures, the sweep aborts with an explanation — partial results are kept and you can act on them via [Pull new]. See <a href="../../IMPLEMENTATION_NOTES.md" target="_blank">IMPLEMENTATION_NOTES.md §5</a>.</p>
+<p>The extension auto-retries up to 5 times with backoff (500ms → 8s). On 5 consecutive failures, the sweep aborts with an explanation — partial results of an aborted scan are not saved (so that no notebooks go missing), and you need to scan again. See <a href="../../IMPLEMENTATION_NOTES.md" target="_blank">IMPLEMENTATION_NOTES.md §5</a>.</p>
 <p>Workarounds: (a) retry without touching the tab strip, (b) temporarily disable other tab-management extensions (OneTab, tab grouping, etc.), (c) wait a moment and retry.</p>
 
 <h3>Download succeeded but nothing in GitHub</h3>
@@ -460,7 +460,7 @@
   <tr><td><code>alarms</code></td><td>Wake the service worker every 30 seconds during long bulk tasks (5 min – 2+ hours) so it doesn't terminate while idle. The alarm is cleared automatically when the task ends.</td></tr>
   <tr><td><code>debugger</code></td><td>Synthesize the click on NotebookLM's ⋮ → "Download" menu via <code>Input.dispatchMouseEvent</code> during bulk download. NotebookLM's isTrusted=true / user activation gate rejects programmatic .click(), so this is required. While attached, a yellow "debugging" banner shows on the popup window's notebook tab (Chrome's standard); it auto-detaches when the bulk run ends. Single-card popup downloads carry user activation through the call chain and don't need debugger.</td></tr>
   <tr><td><code>offscreen</code></td><td>Client-side m4a/mp4 → mp3 transcode. The SW environment lacks <code>AudioContext</code>, so the offscreen document handles decode + lamejs encode. Active only during a push, closed afterward.</td></tr>
-  <tr><td><code>host_permissions: notebooklm.google.com</code></td><td>Read card metadata from NotebookLM page DOM.</td></tr>
+  <tr><td><code>host_permissions: notebook.google.com</code>, <code>notebooklm.google.com</code></td><td>Read card metadata from NotebookLM page DOM. Both hosts are declared since the August 2026 move (<code>notebooklm</code> → <code>notebook</code>).</td></tr>
   <tr><td><code>host_permissions: *.googleusercontent.com, *.usercontent.google.com, accounts.google.com, lh3.google.com</code></td><td>Pass through the audio CDN / authentication redirect chain (details: IMPLEMENTATION_NOTES §2).</td></tr>
   <tr><td><code>host_permissions: api.github.com</code></td><td>Push audio / RSS to your repo.</td></tr>
 </table>
@@ -472,6 +472,34 @@
 <h2 id="changelog">12. Changelog (summary)</h2>
 
 <p style="font-size: 12px; color: #666;">Major themes only. For per-version details, see the <a href="changelog-en.html"><strong>full changelog ↗</strong></a>. Full commit history at <a href="https://github.com/kiuk104/notebooklm-podcast-extension/commits/main" target="_blank">GitHub commits</a>.</p>
+
+<h3>Domain move + faster scans <span style="font-weight:normal; color:#666;">(v0.4.56 ~ v0.4.58, 2026-08-18 ~ 09-18)</span></h3>
+<ul>
+  <li>Fixed every download failing with <strong>"⋮ button not found"</strong> while scanning still worked — adapted to NotebookLM's changed ⋮ button markup (v0.4.58).</li>
+  <li>Fixed <strong>every feature breaking</strong> after NotebookLM moved to <code>notebook.google.com</code> (the “Gemini Notebook” rebrand) — the new domain is declared in permissions and the content script, and URL checks accept both hosts.</li>
+  <li>"Scan all notebooks" runs in parallel — two cache-miss notebooks at a time (automatic fallback to sequential on any tab error).</li>
+  <li>Notebooks with no audio overviews are passed over early instead of waiting the full 12 s (up to ~7 s saved per notebook).</li>
+  <li>Per-notebook change-detection cache 4 h → 24 h and it survives a browser restart — unchanged notebooks are never opened in a tab.</li>
+</ul>
+
+<h3>Bulk download reliability overhaul <span style="font-weight:normal; color:#666;">(v0.4.54 ~ v0.4.55, 2026-06-20 ~ 07-12)</span></h3>
+<ul>
+  <li>Wider dedicated download window (1280) — narrow windows made NotebookLM collapse the audio overview panel, failing <strong>every card with "card not found"</strong>.</li>
+  <li>Fixed only the first card succeeding and all the rest timing out (removed a wait that depended on painting, which stops in a covered window).</li>
+  <li>A fresh download window per notebook — a reused tab went hidden and had its downloads refused (v0.4.45's single-tab reuse is retired). Focus is still never stolen.</li>
+  <li>Fixed results reading "0 succeeded / N failed" for episodes that did reach GitHub — separate start-up grace period + automatic late-success correction.</li>
+  <li>Fixed brand-new audio overviews failing and getting auto-skipped (14 s card wait + auto-skips now store the date).</li>
+  <li>[Unskip] button on skipped cards in the popup / stable same-day episode order (second-level pubDate) / guard against "Scan all notebooks" finishing with 0.</li>
+  <li>"Delete local download after a successful push" is now persisted — the file is deleted when the download completes even if the extension went idle.</li>
+</ul>
+
+<h3>Scan &amp; skip accuracy <span style="font-weight:normal; color:#666;">(v0.4.48 ~ v0.4.51, 2026-06-15 ~ 06-17)</span></h3>
+<ul>
+  <li>Google's "featured notebooks" are excluded from scans — only your own "recent notebooks" are processed.</li>
+  <li>Automatic recovery when an episode reached GitHub but never made it into the RSS feed (retry + feed check at task end and startup).</li>
+  <li>The skip list moved to unlimited local storage — it used to be truncated at ~40 entries, making skipped cards reappear.</li>
+  <li>The popup scan list shows skipped cards as "⊘ skipped" and excludes them from the "new" count / lists sorted newest-first by creation date.</li>
+</ul>
 
 <h3>Skip stabilization + conveniences <span style="font-weight:normal; color:#666;">(v0.4.45 ~ v0.4.47, 2026-05-21 ~ 06-04)</span></h3>
 <ul>

@@ -33,6 +33,40 @@
 <h1>Versionsverlauf (Detail)</h1>
 <p class="sub">Vollständiger Commit-Verlauf auf <a href="https://github.com/kiuk104/notebooklm-podcast-extension/commits/main" target="_blank">GitHub</a>. Unten nur Änderungen, die für Nutzer sichtbar sind, neueste zuerst.</p>
 
+<h3>v0.4.58 (2026-09-18) — Behoben: Download scheiterte, weil die ⋮-Schaltfläche nicht gefunden wurde</h3>
+<ul>
+  <li><strong>Behoben: Einzel- und Massen-Downloads schlugen alle fehl, obwohl der Scan funktionierte.</strong> NotebookLM hat den Aufbau der ⋮-Schaltfläche auf den Karten geändert, sodass die Erweiterung sie nicht mehr fand (rotes <code>✗</code> an der Karte, im Tooltip „⋮ 버튼을 못 찾음“ — „⋮-Schaltfläche nicht gefunden“). Die neue Schaltfläche wird jetzt erkannt und zusätzlich über Rolle und Beschriftung (KO/EN/DE) gesucht, damit künftige Umbenennungen seltener zu Ausfällen führen.</li>
+</ul>
+
+<h3>v0.4.57 (2026-08-21) — Schnelleres „Alle Notebooks scannen“</h3>
+<ul>
+  <li><strong>Paralleler Scan</strong> — Notebooks, die tatsächlich geöffnet werden müssen (Cache-Miss), werden jetzt <strong>zu zweit gleichzeitig</strong> gescannt, was die Gesamtdauer eines Vollscans deutlich verkürzt. Tritt auch nur ein Tab-Fehler auf, fällt der Scan automatisch auf den bisherigen sequenziellen Modus zurück — auf Systemen mit empfindlicher Tab-Verwaltung bleibt die Stabilität also unverändert.</li>
+  <li><strong>Notebooks ohne Audio-Übersichten werden schneller übersprungen</strong> — bisher wurde volle 12 s auf Karten gewartet. Jetzt geht es, sobald das Notebook-Cover gerendert ist und „keine Karten“ mehrfach bestätigt wurde (mindestens ca. 5 s), sofort zum nächsten Notebook. Bei Konten mit vielen kartenlosen Notebooks spart das bis zu ~7 s pro Notebook.</li>
+  <li><strong>Unveränderte Notebooks werden häufiger übersprungen</strong> — der notebook-spezifische Änderungs-Cache gilt jetzt <strong>24 Stunden</strong> statt 4, und Scan-Ergebnisse <strong>überstehen einen Browser-Neustart</strong>. Wer einmal täglich scannt, öffnet für unveränderte Notebooks gar keinen Tab mehr. (Eine neue Audio-Übersicht ändert den Erkennungswert und löst automatisch einen neuen Scan aus; Umschalt+Klick erzwingt weiterhin einen Vollscan.)</li>
+</ul>
+
+<h3>v0.4.56 (2026-08-18) — Umzug von NotebookLM auf notebook.google.com unterstützt</h3>
+<ul>
+  <li><strong>Behoben: Alle Funktionen (Kartenerkennung im Popup, Scan, Einzel- und Massen-Download) funktionierten nicht mehr, nachdem NotebookLM in "Gemini Notebook" umbenannt und von <code>notebooklm.google.com</code> nach <code>notebook.google.com</code> umgezogen war</strong> — die neue Domain ist jetzt in Berechtigungen und Content-Script eingetragen, URL-Prüfungen akzeptieren beide Hosts. Chrome fragt nach dem Update evtl. nach der neuen Website-Berechtigung; bitte erlauben.</li>
+</ul>
+
+<h3>v0.4.55 (2026-07-12) — Massen-Download: nur die erste Karte erfolgreich / lokale Dateien wurden nicht gelöscht</h3>
+<ul>
+  <li><strong>Behoben: Beim Massen-Download war genau eine Karte erfolgreich, alle weiteren liefen in einen Timeout.</strong> Sobald das eigene Download-Fenster hinter das Arbeitsfenster rutscht, zeichnet der Browser diesen Tab nicht mehr neu — und die Download-Vorbereitung wartete auf genau dieses Neuzeichnen (gefühlt: „das Download-Fenster ist verschwunden“). Dieser Schritt hängt nicht mehr am Zeichnen und funktioniert daher auch im verdeckten Zustand.</li>
+  <li><strong>Behoben: Ab dem zweiten Notebook schlug alles mit „Menüpunkt ‚Herunterladen‘ nicht gefunden“ fehl.</strong> Durch eine Verhaltensänderung in Chrome blieb der wiederverwendete Download-Tab verdeckt (hidden), und NotebookLM verweigert Downloads aus einem verdeckten Tab. Die Erweiterung öffnet jetzt <strong>für jedes Notebook ein neues Download-Fenster</strong>. An jeder Notebook-Grenze erscheint kurz ein kleines Fenster, der <strong>Fokus wird aber nie entrissen</strong>. ⚠️ Klickst du während eines laufenden Massen-Downloads in dein Hauptfenster, können die restlichen Karten dieses Notebooks fehlschlagen — [N fehlgeschlagene erneut versuchen] holt sie zurück.</li>
+  <li><strong>Behoben: Dateien blieben im Download-Ordner, obwohl „lokalen Download nach erfolgreichem Push löschen“ aktiviert war.</strong> War der Upload vor dem lokalen Download fertig, wurde das Löschen nur im Speicher vorgemerkt — und diese Vormerkung verschwand, sobald die Erweiterung schlafen ging. Sie wird jetzt dauerhaft gespeichert und beim Abschluss des Downloads (oder nach dem nächsten Browserstart) sicher ausgeführt. Der Eintrag in der Download-Liste wird erst entfernt, wenn die Datei wirklich gelöscht wurde.</li>
+</ul>
+
+<h3>v0.4.54 (2026-06-20) — Zuverlässigkeit beim Massen-Download / Skip-Aufhebung / stabile Episodenreihenfolge</h3>
+<ul>
+  <li><strong>Behoben: Der Massen-Download scheiterte an jeder Karte mit „Karte nicht gefunden“.</strong> Das neue responsive Layout von NotebookLM klappt das Audio-Übersichts-Panel (Studio) bei schmalen Fenstern ein, sodass gar keine Karten gerendert wurden. Das Download-Fenster hat jetzt Desktop-Breite, damit die Karten immer sichtbar sind.</li>
+  <li><strong>Behoben: Ergebnis „0 erfolgreich / N fehlgeschlagen“, obwohl die Episoden bei GitHub angekommen waren.</strong> Brauchte der NotebookLM-Server lange zur Dateivorbereitung, wertete die Fortschrittsüberwachung die Stille als Stillstand. Für den Start gibt es jetzt eine eigene, großzügigere Wartezeit, und spät erfolgreiche Karten werden automatisch von „fehlgeschlagen“ auf „erfolgreich“ korrigiert.</li>
+  <li><strong>Behoben: Frisch erstellte Audio-Übersichten scheiterten im Massen-Download und wurden automatisch übersprungen.</strong> Eine gerade erstellte Karte rendert ihre Kennung verzögert, was als „Karte nicht gefunden“ gelesen und fälschlich als gelöschte Karte in die Skip-Liste geschrieben wurde. Es wird jetzt bis zu 14 s auf die Karte gewartet, und automatische Skips speichern auch das Datum — übersprungene Einträge tauchen dadurch beim nächsten Scan nicht erneut als neu auf.</li>
+  <li><strong>Übersprungene Karten haben im Popup jetzt eine Schaltfläche [Skip aufheben]</strong> (KO/EN/DE) — ohne Umweg über die Verwaltungsseite; die Zeile wird direkt zur normalen neuen Karte.</li>
+  <li><strong>Behoben: Episoden vom selben Tag wurden in Podcast-Apps bei jedem Neuaufbau umsortiert.</strong> Dateinamen enthalten keine Uhrzeit, daher hatten alle Episoden eines Tages denselben Veröffentlichungszeitpunkt. Gruppen desselben Tages erhalten jetzt sekundengenaue Zeitstempel in Anzeigereihenfolge, was die Reihenfolge fixiert.</li>
+  <li><strong>Absicherung gegen „Alle Notebooks scannen“ mit 0 Notebooks.</strong> Auf die Notebook-Liste der Startseite wird jetzt gewartet, bevor sie gelesen wird; und falls der Filter für „empfohlene Notebooks“ alles ausschließen würde, werden wieder alle einbezogen.</li>
+</ul>
+
 <h3>v0.4.51 (2026-06-17) — Übersprungene Karten in der Popup-Scanliste behoben / Listen nach Erstelldatum sortiert</h3>
 <ul>
   <li><strong>Behebt, dass übersprungene Karten in der Scanliste des Popups erneut als neu erschienen.</strong> Skip-Speicherung/-Abgleich (v0.4.49) und der „Auswählen &amp; herunterladen"-Baum (Verwaltungsseite) waren bereits behoben, aber <strong>allein die Popup-Listen „Aktuelles Notebook scannen" / „Alle Notebooks scannen" zogen die Skip-Liste nie heran</strong> — übersprungene Karten wurden also als neu eingestuft, standardmäßig angehakt und unter „N neu" gezählt. Der eigentliche Download filterte sie ohnehin heraus, doch sie tauchten in der Liste wieder auf. Das Popup zeigt übersprungene Karten jetzt ausgegraut als „⊘ übersprungen" (Kontrollkästchen deaktiviert) und zählt sie separat als „N übersprungen", aus „N neu" ausgenommen. Aufheben über die Verwaltungsseite.</li>
